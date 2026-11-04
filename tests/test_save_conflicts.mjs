@@ -7,6 +7,10 @@ import {createDraftScheduler} from "../../ComfyUI_PromptStudio/web/js/prompt-stu
 import {tagSubmission} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/generation/recovery.js";
 import {archiveDraft} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/chat/draft-review.js";
 import {applyImageOutputSettings} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/settings/image-output.js";
+import {backgroundTask, createSubmissionOrder} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/core/scheduling.js";
+import {backgroundData} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/core/background-data.js";
+import {storageSnapshot} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/core/storage-snapshot.js";
+import {createSubmissionJournal} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/generation/submission-journal.js";
 
 const source = fs.readFileSync(new URL("../web/js/promptstudio_video_studio.js", import.meta.url), "utf8");
 function functionSource(name) {
@@ -33,7 +37,9 @@ function harness(server, shared = {}) {
   const sessionStorage = shared.sessionStorage || storage();
   const outboxRecords = shared.outboxRecords || new Map();
   const videoDraftOutbox = {
-    async put(key,record) { outboxRecords.set(key,copy(record)); },
+    async put(key,record) { const saved={...copy(record),key}; outboxRecords.set(key,saved); return saved; },
+    async putReceipt(key,record) { const saved=await this.put(key,record); return {mutation:saved.mutation,chatCount:saved.chats?.length || 0}; },
+    async list() { return [...outboxRecords.values()].map(copy); },
     async get(key) { return copy(outboxRecords.get(key) || null); },
     async acknowledge(key,mutation) { if (outboxRecords.get(key)?.mutation <= mutation) outboxRecords.delete(key); },
   };
@@ -43,6 +49,8 @@ function harness(server, shared = {}) {
   let onPut = null;
   const context = vm.createContext({ validateStoreResponse, archiveDraft, showRecoveredProjectDrafts: async () => {}, state, structuredClone, localStorage, sessionStorage, Map, Set, console,
     videoDraftOutbox, videoDraftPending:Promise.resolve(true), videoDraftWrite:0,
+    videoSubmissionJournal:createSubmissionJournal('video','generations',{outbox:videoDraftOutbox,prefix:'submission:'}),
+    backgroundTask, backgroundData, storageSnapshot, reserveVideoSubmission:createSubmissionOrder(),
     draftTabKey:product=>product, showDraftStorageFailure() {}, clearDraftStorageFailure() {},
     projectDraftScheduler: createDraftScheduler(() => {}),
     captureRuntimeProvenance:async()=>({version:1}),
@@ -100,7 +108,7 @@ test("competing same-shot edits block subsequent writes and preserve a durable d
   assert.equal(server.projects[0].document.shots[0].action, "server");
   assert.equal(b.state.projects[0].document.shots[0].action, "local");
   assert.equal(b.state.projectConflicts[0].path, "projects[a].document.shots[a-shot]");
-  assert.ok(b.localStorage.getItem(b.state.projectDraftKey).includes('"local"'));
+  assert.equal(b.outboxRecords.get('video').projects[0].document.shots[0].action, 'local');
 });
 
 test("network recovery retries only persistence; lost success acknowledgement reconciles", async () => {
@@ -188,17 +196,33 @@ test("merging keeps project and generation references used by active pollers", (
   assert.equal(projectRef.generations[0], generationRef);
 });
 
-test("mandatory persistence failure prevents the common queue path from submitting", async () => {
+test("failed local recovery checkpoint prevents the common queue path from submitting", async () => {
   const client = harness({ revision: 1, projects: [project("a")] });
   client.edit(projects => { projects[0].name = "unsaved"; });
-  client.fail(true);
+  client.context.videoDraftOutbox.put = async () => { throw new Error('draft offline'); };
   let queued = 0;
   Object.assign(client.context, { applyPromptStudioInputValues() {}, normalizePromptStudioInputSelections: value => value,
     instrumentGenerationSnapshot: () => ({}), });
   client.context.api.queuePrompt = async () => { queued++; return { prompt_id: "prompt" }; };
   vm.runInContext(functionSource("queueSnapshot"), client.context);
   await assert.rejects(client.context.queueSnapshot(client.state.projects[0], {}, { workflow: {}, output: {} }, {}), /offline/);
+  await assert.rejects(client.context.queueSnapshot(client.state.projects[0], {}, { workflow: {}, output: {} }, {},
+    {id:'isolated',status:'queueing'}), /offline/);
   assert.equal(queued, 0);
+});
+
+test("Video reload restores the isolated submission without replacing project history", async () => {
+  const server={revision:1,projects:[project('a')]};
+  server.projects[0].generations.push({id:'older',status:'complete'});
+  const client=harness(server);
+  await client.context.videoSubmissionJournal.checkpoint({id:'a',document:server.projects[0].document},
+    {id:'pending',status:'queueing',workflow_snapshot:{output:{}},updated_at:10},true);
+  const reloaded=harness(server,{outboxRecords:client.outboxRecords});
+  await reloaded.context.loadProjects();
+  assert.deepEqual(reloaded.state.projects[0].generations.map(item=>item.id),['older','pending']);
+  assert.equal(reloaded.state.projects[0].generations[1].status,'queueing');
+  assert.equal(reloaded.state.projectMutation,1);
+  assert.deepEqual(reloaded.calls,['GET']);
 });
 
 for (const scenario of ["queue-fails", "release-fails", "cancelled", "dedicated"]) {
@@ -249,6 +273,7 @@ test("accepted queue remains tracked after save failure; retry does not queue ag
   const server = { revision: 1, projects: [project("a")] };
   const client = harness(server);
   const operation = { id: "generation", status: "queueing", prompt_id: "" };
+  client.state.projects[0].workflow_id='selected-workflow';
   client.edit(projects => projects[0].generations.push(operation));
   let queued = 0, polled = "";
   Object.assign(client.state, { generationProgress: new Map(), generationFailures: new Map() });
@@ -258,7 +283,9 @@ test("accepted queue remains tracked after save failure; retry does not queue ag
   });
   client.context.api.queuePrompt = async () => {
     queued++;
-    assert.ok(client.localStorage.getItem(client.state.projectDraftKey), "queue intent is durable before submission");
+    assert.equal(client.outboxRecords.get('submission:generation').entry.status, 'queueing', "queue intent is durable before submission");
+    assert.equal(client.outboxRecords.get('submission:generation').owner.workflow_id,'selected-workflow');
+    assert.equal('generations' in client.outboxRecords.get('submission:generation').owner,false);
     client.fail(true);
     return { prompt_id: "accepted-prompt" };
   };
@@ -266,7 +293,8 @@ test("accepted queue remains tracked after save failure; retry does not queue ag
   await client.context.queueSnapshot(client.state.projects[0], {}, { workflow: {}, output: {} }, {}, operation);
   assert.equal(operation.prompt_id, "accepted-prompt");
   assert.equal(polled, "accepted-prompt");
-  assert.ok(client.localStorage.getItem(client.state.projectDraftKey).includes("accepted-prompt"));
+  await client.context.videoDraftPending;
+  assert.equal(client.outboxRecords.get('video').projects[0].generations[0].prompt_id, 'accepted-prompt');
   client.fail(false);
   await client.save({ immediate: true });
   assert.equal(queued, 1);

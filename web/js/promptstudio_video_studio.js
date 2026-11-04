@@ -24,7 +24,13 @@ import { createVideoWorkflowTemplateBuilder, turboDisplayProfile, discoverWorkfl
 import { app } from "/scripts/app.js";
 import {createPollingScope} from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/polling.js";
 import {readSharedHealth} from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/shared-health.js";
-import { reconcileKeyedHistory } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/keyed-history.js";
+import { reconcileKeyedHistory, historySignature } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/keyed-history.js";
+import { backgroundTask, coalesceFrame, createSubmissionOrder } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/core/scheduling.js";
+import { backgroundData } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/core/background-data.js";
+import { storageSnapshot } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/core/storage-snapshot.js";
+import { createSubmissionJournal } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/submission-journal.js";
+import { workflowLibrarySignature } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/selected-workflow.js";
+import { readJsonSetting, writeJsonSetting, persistJsonSetting } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/settings/buffered-storage.js";
 import { tagSubmission, findSubmittedPrompt, interruptedSubmissionMessage } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/recovery.js";
 import { createResultComparison, videoComparisonRecord } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/result-comparison.js";
 import { captureRuntimeProvenance, reviewReplay } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/replay-review.js";
@@ -52,6 +58,7 @@ import {
 
 const EXTENSION_NAME = "PromptStudio.Video.Standalone";
 const videoDraftOutbox = createDraftOutbox();
+const videoSubmissionJournal = createSubmissionJournal('video', 'generations');
 let videoDraftPending = Promise.resolve(true);
 let videoDraftWrite = 0;
 const projectDraftScheduler = createDraftScheduler(writeProjectDraft);
@@ -242,7 +249,7 @@ function el(tag, className = "", text = "") {
 function button(text, handler, className = "psvstudio-button") {
   const control = el("button", className, text);
   control.type = "button";
-  control.addEventListener("click", handler);
+  control.addEventListener("click", event => { flushPendingDocumentHistories(); handler.call(control, event); });
   return control;
 }
 
@@ -258,17 +265,22 @@ function checkControl(label, checked, onChange) {
   const control = document.createElement("input");
   control.type = "checkbox";
   control.checked = Boolean(checked);
-  control.addEventListener("change", () => onChange(control.checked, control));
+  control.addEventListener("change", () => { flushPendingDocumentHistories(); onChange(control.checked, control); });
   wrapper.append(control, document.createTextNode(label));
   return wrapper;
 }
 
+let continuousProjectInput = false;
+function applyTextInput(callback) {
+  continuousProjectInput = true;
+  try { callback(); } finally { continuousProjectInput = false; }
+}
 function textInput(value, onInput, type = "text", placeholder = "") {
   const control = document.createElement("input");
   control.type = type;
   control.value = value ?? "";
   control.placeholder = placeholder;
-  control.addEventListener("input", () => onInput(type === "number" ? Number(control.value) : control.value, control));
+  control.addEventListener("input", () => applyTextInput(() => onInput(type === "number" ? Number(control.value) : control.value, control)));
   return control;
 }
 
@@ -277,7 +289,7 @@ function textArea(value, onInput, rows = 3, placeholder = "") {
   control.rows = rows;
   control.value = value ?? "";
   control.placeholder = placeholder;
-  control.addEventListener("input", () => onInput(control.value, control));
+  control.addEventListener("input", () => applyTextInput(() => onInput(control.value, control)));
   return control;
 }
 
@@ -295,13 +307,13 @@ function selectInput(options, value, onChange) {
     control.append(option);
   }
   control.value = value ?? "";
-  control.addEventListener("change", () => onChange(control.value, control));
+  control.addEventListener("change", () => { flushPendingDocumentHistories(); onChange(control.value, control); });
   return control;
 }
 
 function storedObject(key) {
   try {
-    const value = JSON.parse(localStorage.getItem(key) || "{}");
+    const value = readJsonSetting(key);
     return value && typeof value === "object" && !Array.isArray(value) ? value : {};
   } catch (_) {
     return {};
@@ -411,7 +423,7 @@ function saveDirectorSettings(dialog = state.directorDialog) {
     request_timeout: Math.max(5, Math.min(3600, Number(directorControlValue(dialog, "psvstudio-director-timeout") || 600))),
   };
   try {
-    localStorage.setItem(DIRECTOR_SETTINGS_KEY, JSON.stringify(overrides));
+    writeJsonSetting(DIRECTOR_SETTINGS_KEY, overrides);
   } catch (_) {
     // The active request can still use these settings when storage is unavailable.
   }
@@ -662,14 +674,11 @@ function persistDirectorSessions() {
       }]),
   );
   const archive = {sessions:retained,mutation:Date.now()};
-  videoDraftOutbox.put(draftTabKey("video-director"),archive).catch(error => {
+  videoDraftOutbox.putReceipt(draftTabKey("video-director"),archive).catch(error => {
     showDraftStorageFailure(state.panel?.querySelector(".psvstudio-sidebar"),archive,error.message);
   });
-  try {
-    localStorage.setItem(DIRECTOR_SESSIONS_KEY, JSON.stringify(retained));
-  } catch (_) {
-    // IndexedDB retains the full archive; failures above expose a draft export.
-  }
+  // IndexedDB retains the full archive. Legacy localStorage is read only for
+  // migration; duplicating long conversations there blocks the UI thread.
 }
 
 function boundedDirectorMessages(messages, maximumChars = 6500) {
@@ -1160,7 +1169,7 @@ function renderDirectorDialog() {
   for (const [messageIndex, message] of session.messages.entries()) {
     if (message.role === "assistant") ensureDirectorVariants(message);
     const last = messageIndex === session.messages.length - 1;
-    addRow(`message:${message.id}`, JSON.stringify([message, last,
+    addRow(`message:${message.id}`, historySignature([message, last,
       directorReviewRequests.get(`${namespace}:${message.variants?.[message.variant_index]?.id}`),
       last || message.proposal || message.clarification ? directorBusy : null,
       message.attachments?.length ? project.document.references : null]), () => {
@@ -2420,6 +2429,7 @@ function postVideoStudioPresence() {
     presence.open,
     presence.activeProjectId,
     presence.projectEmpty,
+    presence.projectName,
   ]);
   state.bridgeChannel?.postMessage({ type: "studio-presence", ...presence });
   state.latestServerPresence = presence;
@@ -2784,22 +2794,47 @@ function setSaveState(message) {
   if (status) status.textContent = message;
 }
 
-function markProjectChanged({ render = false, project = activeProject() } = {}) {
-  if (project && state.documentHistories) state.documentHistories.get(project.id)?.record(project.document);
-  if (project?.pending_generation_restore && !pendingGenerationRestore(project)) delete project.pending_generation_restore;
+const pendingDocumentHistories = new Set();
+function flushPendingDocumentHistories() {
+  for (const history of pendingDocumentHistories) history.flush();
+  pendingDocumentHistories.clear();
+}
+const flushDocumentHistories = coalesceFrame(flushPendingDocumentHistories, () => state.panel?.ownerDocument.defaultView);
+const pendingRestoreChecks = new Set();
+const refreshProjectPresence = coalesceFrame(() => {
+  for (const project of pendingRestoreChecks) {
+    if (project.pending_generation_restore && !pendingGenerationRestore(project)) delete project.pending_generation_restore;
+  }
+  pendingRestoreChecks.clear();
+  const presence = videoStudioStatus();
+  const signature = JSON.stringify([presence.open, presence.activeProjectId, presence.projectEmpty, presence.projectName]);
+  if (signature !== state.lastPresenceSignature) postVideoStudioPresence();
+}, () => state.panel?.ownerDocument.defaultView);
+
+function markProjectChanged({ render = false, project = activeProject(), documentChanged = true, continuous = false } = {}) {
+  if (project && documentChanged) {
+    const history = state.documentHistories?.get(project.id);
+    if (history) {
+      if (continuousProjectInput || continuous) {
+        history.stage(project.document);
+        pendingDocumentHistories.add(history);
+        flushDocumentHistories();
+      } else history.record(project.document);
+    }
+  }
+  // The Generate path validates a restored fingerprint against current inputs.
+  // Keep that comparison off typing paths; a mismatch is never submitted.
+  if (project?.pending_generation_restore && documentChanged) {
+    if (continuousProjectInput || continuous) pendingRestoreChecks.add(project);
+    else if (!pendingGenerationRestore(project)) delete project.pending_generation_restore;
+  }
   if (project) project.updated_at = Date.now();
   state.projectMutation += 1;
   projectDraftScheduler.schedule();
-  const presence = videoStudioStatus();
-  const presenceSignature = JSON.stringify([
-    presence.open,
-    presence.activeProjectId,
-    presence.projectEmpty,
-  ]);
-  if (presenceSignature !== state.lastPresenceSignature) postVideoStudioPresence();
+  refreshProjectPresence();
   setSaveState("Saving…");
   if (state.projectSaveTimer) clearTimeout(state.projectSaveTimer);
-  state.projectSaveTimer = setTimeout(() => persistProjects(), 450);
+  state.projectSaveTimer = setTimeout(() => { void persistProjects().catch(() => {}); }, 450);
   if (render) renderAll();
 }
 
@@ -2857,9 +2892,9 @@ function writeProjectDraft() {
   projectDraftScheduler.cancel();
   const write = ++videoDraftWrite;
   const record = {version:1, mutation:state.projectMutation,
-    base:clone(state.projectBase), projects:clone(state.projects), revision:state.projectRevision,
+    base:state.projectBase, projects:state.projects, revision:state.projectRevision,
     active_project_id:state.activeProjectId, saved_at:Date.now()};
-  videoDraftPending = videoDraftOutbox.put(draftTabKey("video"),record).then(() => {
+  videoDraftPending = videoDraftOutbox.putReceipt(draftTabKey("video"),record).then(() => {
     if (write === videoDraftWrite) {
       state.projectDraftError = "";
       clearDraftStorageFailure(state.panel?.querySelector(".psvstudio-sidebar"), record);
@@ -2872,14 +2907,9 @@ function writeProjectDraft() {
     }
     return false;
   });
-  try {
-    localStorage.setItem(projectDraftKey(), JSON.stringify(record));
-    state.projectDraftError = "";
-    return true;
-  } catch (error) {
-    state.projectDraftError = `Browser draft could not be stored: ${error.message || error}`;
-    return false;
-  }
+  // The outbox snapshots synchronously when posting to its worker. Avoid a
+  // second, blocking localStorage copy of the entire project history.
+  return true;
 }
 
 // Keep objects held by running preparations/pollers attached to the live store.
@@ -3016,25 +3046,19 @@ async function persistProjects({ immediate = false } = {}) {
   if (state.projectSaveTimer) clearTimeout(state.projectSaveTimer);
   state.projectSaveTimer = null;
   if (!immediate && state.projectMutation === state.projectSavedMutation) return { ok: true };
-  writeProjectDraft();
-  const operation = state.projectSaveChain.catch(() => {}).then(async () => {
+  const operation = state.projectSaveChain.catch(() => {}).then(() => backgroundTask(async () => {
+    if (!immediate && state.projectMutation === state.projectSavedMutation) return { ok: true };
+    writeProjectDraft();
     if (state.projectConflicts.length) throw new Error("Review competing project edits before saving.");
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const mutation = state.projectMutation;
-      const savedSnapshot = clone(state.projects);
-      const baseline = new Map(state.projectBase.map(project => [project.id, JSON.stringify(project)]));
-      const payload = {
-        version: 2,
-        revision: state.projectRevision,
-        active_project_id: state.activeProjectId,
-        partial: true,
-        projects: savedSnapshot.filter(project => baseline.get(project.id) !== JSON.stringify(project)),
-        deletedProjectIds: state.projectBase.filter(project => !savedSnapshot.some(item => item.id === project.id)).map(project => project.id),
-      };
+      const savedSnapshot = storageSnapshot(state.projects);
+      const body = await backgroundData('project-store', {projects:savedSnapshot,base:state.projectBase,
+        revision:state.projectRevision,activeId:state.activeProjectId});
       const response = await api.fetchApi(PROJECTS_ENDPOINT, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body,
       });
       const data = await response.json().catch(() => ({}));
       if (response.status === 409) {
@@ -3053,13 +3077,16 @@ async function persistProjects({ immediate = false } = {}) {
       if (!response.ok) throw new Error(data.error || `Projects could not be saved (${response.status}).`);
       validateStoreResponse(data);
       state.projectRevision = Number(data.revision || state.projectRevision);
+      void videoSubmissionJournal.acknowledge(savedSnapshot, state.projectBase.filter(project =>
+        !savedSnapshot.some(saved => saved.id === project.id)).map(project => project.id))
+        .catch(error => console.warn('Submission checkpoint cleanup failed.', error));
       state.projectBase = savedSnapshot;
       state.projectConflicts = [];
       state.projectSavedMutation = Math.max(state.projectSavedMutation, mutation);
       await videoDraftPending;
       await videoDraftOutbox.acknowledge(draftTabKey("video"),mutation).catch(() => {});
       setSaveState(state.projectSavedMutation === state.projectMutation ? "Saved" : "Saving…");
-      if (state.projectSavedMutation !== state.projectMutation) { writeProjectDraft(); persistProjects(); }
+      if (state.projectSavedMutation !== state.projectMutation) { writeProjectDraft(); void persistProjects().catch(() => {}); }
       else {
         state.projectDraftError = "";
         clearDraftStorageFailure(state.panel?.querySelector(".psvstudio-sidebar"), { mutation });
@@ -3068,7 +3095,7 @@ async function persistProjects({ immediate = false } = {}) {
       return { ok: true, revision: state.projectRevision };
     }
     throw new Error("Projects kept changing in another browser. Retry save.");
-  });
+  }));
   state.projectSaveChain = operation;
   try {
     return await operation;
@@ -3178,6 +3205,18 @@ async function loadProjects() {
       }
     }
     showProjectSaveFailure(new Error(conflicts.length ? "Recovered draft has competing server edits." : "Recovered unsaved video draft. Retry save to store it."));
+  }
+  if (await videoSubmissionJournal.restore(state.projects, async id => {
+    const response = await api.fetchApi(`${PROJECTS_ENDPOINT}?project_id=${encodeURIComponent(id)}`);
+    if (response.status === 404) return null;
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Submission history could not be recovered.');
+    validateStoreResponse(data, 'projects');
+    return data.projects.find(project => project.id === id);
+  })) {
+    if (!state.projects.some(project => project.id === state.activeProjectId)) state.activeProjectId = state.projects[0]?.id || null;
+    state.selectedShotId = activeProject()?.document?.shots?.[0]?.id || null;
+    markProjectChanged();
   }
 }
 
@@ -3420,15 +3459,21 @@ async function loadWorkflowCache() {
   state.workflowRevision = Number(data.revision || 0);
 }
 
-async function saveWorkflowCache() {
+let videoWorkflowSaveChain = Promise.resolve();
+function saveWorkflowCache() {
+  const templates = state.workflows;
+  const operation = videoWorkflowSaveChain.catch(() => {}).then(() => backgroundTask(async () => {
   const response = await api.fetchApi(WORKFLOWS_ENDPOINT, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ version: 1, revision: state.workflowRevision, templates: state.workflows }),
+    body: await backgroundData('encode', { version: 1, revision: state.workflowRevision, templates }),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || `Video workflow cache could not be saved (${response.status}).`);
   state.workflowRevision = Number(data.revision || state.workflowRevision);
+  }));
+  videoWorkflowSaveChain = operation;
+  return operation;
 }
 
 function formatSetupBytes(value) {
@@ -3654,7 +3699,9 @@ try {
       }
     }
     state.workflows = next;
-    if (JSON.stringify(previous) !== JSON.stringify(next)) await saveWorkflowCache();
+    if (workflowLibrarySignature(previous) !== workflowLibrarySignature(next)) {
+      void saveWorkflowCache().catch(error => setStatus(error.message, "warning"));
+    }
     for (const project of state.projects) {
       if (!pendingGenerationRestore(project) && !project.workflow_id) {
         project.workflow_id = state.workflows[0]?.id || "";
@@ -4232,7 +4279,10 @@ function pollGeneration(promptId) {
   tick();
 }
 
+const reserveVideoSubmission = createSubmissionOrder();
 async function queueSnapshot(project, workflow, snapshot, metadata, existingGeneration = null) {
+  const submission = reserveVideoSubmission();
+  try {
   const generationId = existingGeneration?.id || makeId("generation");
   if (existingGeneration?.preparation_kind !== "replay") {
     if (workflowReferenceController?.uploading(project.id)) throw new Error("Wait for workflow image uploads to finish.");
@@ -4272,11 +4322,18 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
     updated_at: Date.now(),
   });
   markProjectChanged({ project });
-  await persistProjects({ immediate: true });
-  // Retain queue intent even after its prerequisite save. If the queue response
-  // is lost, reloading must not automatically submit this preparation again.
-  writeProjectDraft();
-  if (!(await videoDraftPending)) throw new Error(state.projectDraftError);
+  // The local recovery checkpoint protects queue intent without waiting for a
+  // full project save over HTTP. Keep all submissions in request order.
+  await submission.ready;
+  if (existingGeneration?.status === "cancelled") return;
+  if (existingGeneration) {
+    const { generations: history, ...owner } = project;
+    await videoSubmissionJournal.checkpoint(owner, existingGeneration,
+      state.projectBase.some(saved => saved.id === owner.id));
+  } else {
+    await backgroundTask(writeProjectDraft);
+    if (!(await videoDraftPending)) throw new Error(state.projectDraftError);
+  }
   if (existingGeneration?.status === "cancelled") return;
   const connection = directorSettings();
   let handoffToken = "";
@@ -4298,7 +4355,7 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
       Object.assign(existingGeneration, { prompt_id: String(queued.prompt_id), status: "queued", updated_at: Date.now() });
       markProjectChanged({ project });
       // ComfyUI has accepted this job. A save failure must not stop tracking it.
-      await persistProjects({ immediate: true }).catch(() => {});
+      void persistProjects({ immediate: true }).catch(() => {});
     }
   } finally {
     if (handoffToken) {
@@ -4363,7 +4420,7 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
   if (earlyProgress || trackedProgress) Object.assign(generation, { status: "generating", updated_at: Date.now() });
   state.generationProgress.set(String(promptId), { phase: "queued", ...(earlyProgress || {}), ...(trackedProgress || {}) });
   markProjectChanged({ render: true });
-  await persistProjects();
+  void persistProjects().catch(() => {});
   touchGeneration(promptId);
   const reportedFailure = state.generationFailures.get(String(promptId));
   if (reportedFailure) {
@@ -4372,6 +4429,7 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
   } else {
     pollGeneration(promptId);
   }
+  } finally { submission.release(); }
 }
 
 async function generateProject() {
@@ -4410,7 +4468,7 @@ async function generateProject() {
   const generate = state.panel.querySelector("#psvstudio-generate");
   generate.disabled = true;
   try {
-    await persistProjects({ immediate: true });
+    void persistProjects().catch(() => {});
     const response = await api.fetchApi("/promptstudio-video/document/compile", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -4479,7 +4537,7 @@ async function replayGeneration(generation) {
   state.generationControllers.set(operation.id, new AbortController());
   markProjectChanged({ project, render: true });
   try {
-    await persistProjects({ immediate: true });
+    void persistProjects().catch(() => {});
     await queueSnapshot(project, workflow, clone(generation.workflow_snapshot), {
       document: generation.document,
       compiled_prompt: generation.compiled_prompt,
@@ -4660,7 +4718,7 @@ async function generateStructuredExtension(project) {
   const generate = state.panel.querySelector("#psvstudio-generate");
   generate.disabled = true;
   try {
-    await persistProjects({ immediate: true });
+    void persistProjects().catch(() => {});
     const response = await api.fetchApi(CONTINUATION_PREPARE_ENDPOINT, {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
       body: JSON.stringify({
@@ -4738,7 +4796,7 @@ async function queueContinuation(project, parent, brief, durationSeconds, dialog
   markProjectChanged({ project, render: true });
   submit.disabled = true;
   try {
-    await persistProjects({ immediate: true });
+    void persistProjects().catch(() => {});
     const response = await api.fetchApi(CONTINUATION_PREPARE_ENDPOINT, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -4868,7 +4926,7 @@ async function regenerateExtension(project, generation, request, dialog, submit)
   markProjectChanged({ project, render: true });
   submit.disabled = true;
   try {
-    await persistProjects({ immediate: true });
+    void persistProjects().catch(() => {});
     const response = await api.fetchApi(CONTINUATION_PREPARE_ENDPOINT, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -5000,7 +5058,7 @@ function saveContinuationPlan(key, record) {
   const retained = Object.fromEntries(Object.entries(plans)
     .sort(([, left], [, right]) => Number(right.updated_at) - Number(left.updated_at)).slice(0, 20));
   // Starting/applying requires a durable request ID; storage failure is actionable.
-  localStorage.setItem(CONTINUATION_PLANS_KEY, JSON.stringify(retained));
+  return persistJsonSetting(CONTINUATION_PLANS_KEY, retained);
 }
 
 function showContinueVideo(generation) {
@@ -5048,7 +5106,7 @@ function showContinueVideo(generation) {
       busy = true; refresh();
       const child = await createStructuredExtensionProject(project, record.source_generation, brief.trim(), duration, dialog, record);
       record.applied_project_id = child.id;
-      saveContinuationPlan(key, record);
+      await saveContinuationPlan(key, record);
     } catch (error) { progress.textContent = error.message || String(error); }
     finally { busy = false; refresh(); }
   }, "psvstudio-button psvstudio-button-primary");
@@ -5080,14 +5138,14 @@ function showContinueVideo(generation) {
     controller?.abort();
     record.status = "cancelling";
     try {
-      saveContinuationPlan(key, record);
+      await saveContinuationPlan(key, record);
       refresh();
       const response = await api.fetchApi(CONTINUATION_PLAN_ENDPOINT + "/" + encodeURIComponent(record.job_id) + "/cancel", { method: "POST" });
       const data = await response.json().catch(() => ({}));
       if (!response.ok && response.status !== 404) throw new Error(data.error || "Cancellation could not be confirmed. Retry cancel.");
       record.status = "cancelled";
       record.result = null;
-      saveContinuationPlan(key, record);
+      await saveContinuationPlan(key, record);
       progress.textContent = "Planning cancelled. Your request is retained for retry.";
     } catch (error) { progress.textContent = error.message || String(error); }
     finally { busy = false; refresh(); }
@@ -5108,9 +5166,10 @@ function showContinueVideo(generation) {
           result: null,
         };
       }
-      saveContinuationPlan(key, record);
       busy = true; refresh();
       progress.textContent = "Extension plan is queued…";
+      await saveContinuationPlan(key, record);
+      if (active.signal.aborted) return;
       let response = await api.fetchApi(CONTINUATION_PLAN_ENDPOINT, {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: active.signal,
         body: JSON.stringify(record.request),
@@ -5129,21 +5188,21 @@ function showContinueVideo(generation) {
         if (job.status === "complete") {
           if (!job.result?.valid || !job.result.document?.shots?.length) throw new Error("The planner returned an invalid document.");
           record.result = clone(job.result);
-          saveContinuationPlan(key, record);
+          await saveContinuationPlan(key, record);
           progress.textContent = "Plan ready. Review the compiled prompt, then apply the extension project.";
           break;
         }
         if (job.status === "failed") throw recoveredJobError(data)
           || new Error(`${job.error || "Extension planning failed."} ${jobRetryText({ retry_action: "replan" })}`);
         if (job.status === "cancelled") throw new Error("Extension planning was cancelled. Your request is retained.");
-        saveContinuationPlan(key, record);
+        await saveContinuationPlan(key, record);
         progress.textContent = job.status === "queued" ? "Extension plan is queued…" : directorJobStatusText(data);
         await new Promise(resolve => setTimeout(resolve, DIRECTOR_JOB_POLL_MS));
       }
     } catch (error) {
       if (!active.signal.aborted) {
         if (record && !["failed", "cancelled"].includes(record.status)) record.status = "interrupted";
-        try { if (record) saveContinuationPlan(key, record); } catch (_) { /* Surface original storage/transport error. */ }
+        try { if (record) await saveContinuationPlan(key, record); } catch (_) { /* Surface original storage/transport error. */ }
         progress.textContent = error.message || String(error);
       }
     } finally { if (controller === active) { busy = false; refresh(); } }
@@ -5270,7 +5329,7 @@ function rememberGenerationView(project, view) {
   state.generationViews.set(project.id, view);
   try {
     const entries = Object.entries(storedObject(GENERATION_VIEW_KEY)).filter(([id]) => id !== project.id).slice(-199);
-    localStorage.setItem(GENERATION_VIEW_KEY, JSON.stringify(Object.fromEntries([...entries, [project.id, view]])));
+    writeJsonSetting(GENERATION_VIEW_KEY, Object.fromEntries([...entries, [project.id, view]]));
   } catch { /* Selection remains usable when browser storage is unavailable. */ }
 }
 
@@ -6154,6 +6213,7 @@ function renderTimeline() {
   const director = state.panel?.querySelector("#psvstudio-video-director");
   if (!viewport) return;
   const previewMedia = state.panel.querySelector('#psvstudio-preview video[data-timeline-preview="true"]');
+  viewport.dataset.timelineZoom = String(state.timelineZoom);
   const previewPlaying = previewMedia && !previewMedia.paused;
   state.timelineTransport?.dispose({ pauseMedia: false });
   const previousScroll = viewport.scrollLeft;
@@ -7743,6 +7803,41 @@ function openVideoResultComparison(generation, trigger) {
     : state.panel.querySelector("#psvstudio-player-details [data-result-compare]"));
 }
 
+const pendingVideoProgress = new Set();
+const paintVideoProgress = coalesceFrame(() => {
+  const project = activeProject();
+  for (const promptId of pendingVideoProgress) {
+    const generation = project?.generations.find(item => String(item.prompt_id) === promptId);
+    if (!generation || !['queued', 'generating'].includes(generation.status)) continue;
+    const card = state.panel?.querySelector(`[data-generation-id="${CSS.escape(generationId(generation))}"]`);
+    const fill = card?.querySelector('.psvstudio-progress > span');
+    if (!fill) continue;
+    const progress = state.generationProgress.get(promptId) || {};
+    const percent = Number.isFinite(progress.value) && Number.isFinite(progress.max) && progress.max > 0
+      ? Math.max(2, Math.min(100, progress.value / progress.max * 100)) : 12;
+    const value = `${percent}%`;
+    if (fill.style.getPropertyValue('--progress') !== value) fill.style.setProperty('--progress', value);
+    const detail = card.querySelector('[data-progress-detail]');
+    const text = videoProgressDetail(generation, progress);
+    if (detail && detail.textContent !== text) detail.textContent = text;
+    if (detail && detail.hidden !== !text) detail.hidden = !text;
+  }
+  pendingVideoProgress.clear();
+}, () => state.panel?.ownerDocument.defaultView);
+
+function renderGenerationProgress(promptId) {
+  pendingVideoProgress.add(String(promptId));
+  paintVideoProgress();
+}
+
+function videoProgressDetail(generation, progress) {
+  if (progress.phase === 'finalizing') return 'Finalizing…';
+  if (progress.phase !== 'assembling') return '';
+  return documentHasExactAudio(generation.document)
+    ? 'Video rendered · mixing exact timeline audio…'
+    : 'Extension rendered · assembling the cumulative version…';
+}
+
 function renderGenerations() {
   const list = state.panel?.querySelector("#psvstudio-generation-list");
   const project = activeProject();
@@ -7807,13 +7902,10 @@ function renderGenerations() {
       fill.style.setProperty("--progress", `${percent}%`);
       bar.append(fill);
       body.append(bar);
-      if (progress.phase === "finalizing") body.append(el("small", "psvstudio-help", "Finalizing…"));
-      if (progress.phase === "assembling") body.append(el(
-        "small", "psvstudio-help",
-        documentHasExactAudio(generation.document)
-          ? "Video rendered · mixing exact timeline audio…"
-          : "Extension rendered · assembling the cumulative version…",
-      ));
+      const detail = el('small', 'psvstudio-help', videoProgressDetail(generation, progress));
+      detail.dataset.progressDetail = '';
+      detail.hidden = !detail.textContent;
+      body.append(detail);
     }
     if (generation.error) body.append(el("span", "psvstudio-help", generation.error));
     const oldBody = card.querySelector(".psvstudio-generation-body");
@@ -8268,15 +8360,21 @@ function buildPanel() {
     event.target.value = "";
   });
   panel.querySelector("#psvstudio-fit-timeline").addEventListener("click", fitTimeline);
-  panel.querySelector("#psvstudio-timeline-zoom").addEventListener("input", event => {
+  const paintTimelineZoom = coalesceFrame(position => {
     const viewport = state.panel.querySelector('#psvstudio-shot-list');
-    const before = state.timelineZoom;
-    const position = state.timelinePosition * before - viewport.scrollLeft;
-    state.timelineZoom = Number(event.target.value) || 80;
     renderTimeline();
     viewport.scrollLeft = Math.max(0, state.timelinePosition * state.timelineZoom - position);
+  }, () => panel.ownerDocument.defaultView);
+  panel.querySelector("#psvstudio-timeline-zoom").addEventListener("input", event => {
+    const viewport = state.panel.querySelector('#psvstudio-shot-list');
+    const position = state.timelinePosition * Number(viewport.dataset.timelineZoom || state.timelineZoom) - viewport.scrollLeft;
+    state.timelineZoom = Number(event.target.value) || 80;
+    paintTimelineZoom(position);
   });
   panel.querySelector("#psvstudio-generate").addEventListener("click", generateProject);
+  // Commit typing before a discrete action mutates the document again.
+  panel.addEventListener('click', flushPendingDocumentHistories, true);
+  panel.addEventListener('change', flushPendingDocumentHistories, true);
   panel.addEventListener("change", renderRunSummary);
   panel.querySelector("#psvstudio-duplicate").addEventListener("click", duplicateProject);
   panel.querySelector("#psvstudio-reset").addEventListener("click", resetProject);
@@ -8329,8 +8427,15 @@ function buildPanel() {
     const project = activeProject();
     if (!project) return;
     project.name = event.target.value;
-    markProjectChanged();
-    renderProjectList();
+    markProjectChanged({ documentChanged: false });
+    const row = panel.querySelector('#psvstudio-project-list [data-active="true"]');
+    const label = row?.querySelector('strong');
+    if (label) label.textContent = project.name || "Untitled video";
+    const remove = row?.querySelector('.psvstudio-project-delete');
+    if (remove && !remove.disabled) {
+      remove.title = `Delete video session ${project.name || "Untitled video"}`;
+      remove.setAttribute('aria-label', remove.title);
+    }
   });
   panel.querySelector("#psvstudio-mobile-projects").addEventListener("click", () => {
     state.drawer = state.drawer === "projects" ? "" : "projects";
@@ -8358,7 +8463,7 @@ function buildPanel() {
       const parts = path.split("/"); return {filename: parts.pop(), subfolder: parts.join("/"), type: "input"};
     },
     imageUrl: image => api.apiURL("/view?" + new URLSearchParams({filename: image.filename, subfolder: image.subfolder || "", type: image.type || "input"})),
-    changed: project => markProjectChanged({project}), refresh: renderHeader, report: setStatus,
+    changed: (project, options) => markProjectChanged({project, ...options}), refresh: renderHeader, report: setStatus,
     fetchApi: api.fetchApi.bind(api),
   });
   document.body.append(panel);
@@ -8370,7 +8475,7 @@ function buildPanel() {
 let videoGenerationProgressController = null;
 function setupProgressEvents() {
   videoGenerationProgressController ||= createVideoGenerationProgressController({ state, markGenerationExecuting,
-    renderGenerations, failGeneration, executionFailureMessage, setApiConnected,
+    renderGenerations, renderGenerationProgress, failGeneration, executionFailureMessage, setApiConnected,
     renderSystemStatusSummary, freezeDisconnectedControls, isVideoStudioControl, isDisconnectedAllowedControl });
   videoGenerationProgressController.mount(api);
 }

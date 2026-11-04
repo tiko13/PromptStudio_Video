@@ -39,7 +39,7 @@ class UnifiedStudioContractTests(unittest.TestCase):
         end = self.source.index("\nfunction comfyUiIsProcessing", start)
         save = self.source[start:end]
 
-        self.assertIn("JSON.stringify(overrides)", save)
+        self.assertIn("writeJsonSetting(DIRECTOR_SETTINGS_KEY, overrides)", save)
         self.assertIn("return { ...shared, ...overrides, sampler_seed: -1 }", save)
         for shared_key in (
             "llm_provider",
@@ -114,7 +114,7 @@ class UnifiedStudioContractTests(unittest.TestCase):
         state_handler = events[state_start:state_end]
         self.assertIn("const progress = runningProgress(event)", state_handler)
         self.assertIn("...(progress || {})", state_handler)
-        self.assertIn("renderGenerations()", state_handler)
+        self.assertIn("renderGenerationProgress(id)", state_handler)
 
     def test_completed_sampler_progress_stays_visible_while_video_finalizes(self):
         render_start = self.source.index("function renderGenerations")
@@ -128,8 +128,11 @@ class UnifiedStudioContractTests(unittest.TestCase):
         self.assertIn('phase: "finalizing"', events)
         self.assertIn('?.phase === "finalizing"', events)
         self.assertIn('current.phase !== "finalizing"', events)
-        self.assertIn('progress.phase === "finalizing"', render)
-        self.assertIn('"Finalizing…"', render)
+        self.assertIn('videoProgressDetail(generation, progress)', render)
+        detail_start = self.source.index("function videoProgressDetail")
+        detail = self.source[detail_start:render_start]
+        self.assertIn("progress.phase === 'finalizing'", detail)
+        self.assertIn("'Finalizing…'", detail)
 
     def test_turbo_profile_is_visible_and_follows_backend_routing_order(self):
         helper_start = self.source.index("function resolvedTurboProfile")

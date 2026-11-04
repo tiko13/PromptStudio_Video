@@ -45,6 +45,19 @@ test('history is bounded, preserves redo, and refuses stale external history', (
   assert.deepEqual(h.undo(),{v:2});assert.deepEqual(h.redo(),{v:3});h.undo();h.record({v:5});assert.equal(h.canRedo,false);
   h.sync({v:99});assert.equal(h.canUndo,false);assert.equal(h.undo(),null);
 });
+
+test('staged typing avoids document serialization and flushes before immediate undo/redo', () => {
+  let reads = 0;
+  const doc = {text:'before',get shots() {reads++;return [{text:'shot'}];}};
+  const history = createHistory(doc); reads = 0;
+  doc.text = 'first'; history.stage(doc);
+  doc.text = 'latest'; history.stage(doc);
+  assert.equal(reads,0); assert.equal(history.canUndo,true);
+  assert.equal(history.undo().text,'before');
+  assert.equal(history.redo().text,'latest');
+  doc.text = 'external'; history.sync(doc);
+  assert.equal(history.canUndo,false);
+});
 test('scaling a cut leaves untouched shots and exact source metadata unchanged', () => {
   const p=project();p.document.shots.push({id:'c',start:5,steps:[{start:.123,end:1.123,text:'Do not quantize me'}]});
   p.document.shots[0].audio_clips=[{start:0,end:.25,source_start:.321,source_end:.571,gain_db:-4}];

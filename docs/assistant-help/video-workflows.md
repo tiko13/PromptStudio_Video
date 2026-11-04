@@ -1,7 +1,7 @@
 ---
 {"id":"video.workflows","topic":"workflows","studio":"video","summary":"Select video workflows and distinguish diffusion models from the shared assistant LLM."}
 ---
-Project: {project_kind}; workflow: {workflow}. Select Video workflow in the top bar; Refresh [PSV] workflows loads newly saved compatible workflows. A structured_extension locks selection to its source workflow. Workflows choose generation models; Video has no Image Model sidebar.
+Project: {project_kind}; workflow: {workflow}. Select Video workflow in the top bar. Generate applies inputs to a cached graph; Refresh [PSV] workflows reloads saved edits. A structured_extension uses its source workflow. Workflows choose generation models; Video has no Image Model sidebar.
 Manage the Director's shared assistant LLM in Image Studio's sidebar gear (Prompt Studio settings) > Backend settings. This does not change the video-generation model.
 Choices persist per project, including unavailable selections. Make default workflow sets the browser default for new projects; otherwise they inherit the current choice. Existing projects keep theirs. Switching refreshes reference controls and the summary while retaining saved references.
 Image/Video in the header switches studios. Generate at bottom right queues video; status is to its left.

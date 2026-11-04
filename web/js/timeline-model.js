@@ -140,12 +140,22 @@ export function changeDuration(project, requested, events = 'preserve') {
 }
 /** Local, bounded history. External changes invalidate history rather than overwriting newer edits. */
 export function createHistory(initial, limit = 60) {
-  let present = JSON.stringify(initial), past = [], future = [];
+  let present = JSON.stringify(initial), past = [], future = [], pending = null;
+  const record = value => {
+    pending = null;
+    const next = JSON.stringify(value);
+    if (next === present) return;
+    past.push(present); if (past.length > limit) past.shift(); present = next; future = [];
+  };
+  const flush = () => { if (pending !== null) record(pending); };
   return {
-    record(value) { const next = JSON.stringify(value); if (next === present) return; past.push(present); if (past.length > limit) past.shift(); present = next; future = []; },
-    sync(value) { if (JSON.stringify(value) !== present) { present = JSON.stringify(value); past = []; future = []; } },
-    undo() { if (!past.length) return null; future.push(present); present = past.pop(); return JSON.parse(present); },
-    redo() { if (!future.length) return null; past.push(present); present = future.pop(); return JSON.parse(present); },
-    get canUndo() { return !!past.length; }, get canRedo() { return !!future.length; },
+    record,
+    // Input bursts share one history checkpoint. Undo always flushes the latest
+    // value, even when clicked before the scheduled presentation frame.
+    stage(value) { pending = value; }, flush,
+    sync(value) { flush(); const next = JSON.stringify(value); if (next !== present) { present = next; past = []; future = []; } },
+    undo() { flush(); if (!past.length) return null; future.push(present); present = past.pop(); return JSON.parse(present); },
+    redo() { flush(); if (!future.length) return null; past.push(present); present = future.pop(); return JSON.parse(present); },
+    get canUndo() { return pending !== null || !!past.length; }, get canRedo() { return pending === null && !!future.length; },
   };
 }

@@ -3,6 +3,7 @@ import { createFeatureController } from "/extensions/ComfyUI_PromptStudio/js/pro
 /** Application-owned progress projection; all project jobs retain their IDs. */
 export function createVideoGenerationProgressController({ state, markGenerationExecuting,
   renderGenerations, failGeneration, executionFailureMessage, setApiConnected,
+  renderGenerationProgress = () => renderGenerations(),
   renderSystemStatusSummary, freezeDisconnectedControls, isVideoStudioControl,
   isDisconnectedAllowedControl, MutationObserver = globalThis.MutationObserver }) {
   return createFeatureController({
@@ -53,11 +54,11 @@ export function createVideoGenerationProgressController({ state, markGenerationE
           return;
         }
         if (state.generationProgress.get(id)?.phase === "finalizing") {
-          renderGenerations();
+          renderGenerationProgress(id);
           return;
         }
         updateProgress(id, changes);
-        renderGenerations();
+        renderGenerationProgress(id);
       });
       for (const eventName of ["execution_error", "execution_interrupted"]) {
         scope.listen(api, eventName, event => {
@@ -78,7 +79,7 @@ export function createVideoGenerationProgressController({ state, markGenerationE
           return;
         }
         updateProgress(id, changes);
-        renderGenerations();
+        renderGenerationProgress(id);
       });
       scope.listen(api, "progress_state", event => {
         const id = promptId(event);
@@ -89,13 +90,13 @@ export function createVideoGenerationProgressController({ state, markGenerationE
           : { phase: progress ? "generating" : current.phase || "generating", ...(progress || {}) };
         if (!markGenerationExecuting(id)) return rememberEarlyProgress(id, changes);
         if (current.phase !== "finalizing") updateProgress(id, changes);
-        renderGenerations();
+        renderGenerationProgress(id);
       });
       scope.listen(api, "execution_success", event => {
         const id = promptId(event);
         if (!markGenerationExecuting(id)) return;
         updateProgress(id, { phase: "finalizing" });
-        renderGenerations();
+        renderGenerationProgress(id);
       });
       scope.listen(api, "reconnecting", () => setApiConnected(false));
       scope.listen(api, "reconnected", () => setApiConnected(true));
