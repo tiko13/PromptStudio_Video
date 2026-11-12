@@ -148,13 +148,13 @@ class ContinuationTests(unittest.TestCase):
         )
 
     @staticmethod
-    def _write_video(path, color, frame_count=24):
+    def _write_video(path, color, frame_count=24, width=64, height=64):
         with av.open(path, mode="w", format="mp4") as container:
             stream = container.add_stream("h264", rate=24)
-            stream.width = 64
-            stream.height = 64
+            stream.width = width
+            stream.height = height
             stream.pix_fmt = "yuv420p"
-            image = np.zeros((64, 64, 3), dtype=np.uint8)
+            image = np.zeros((height, width, 3), dtype=np.uint8)
             image[:, :] = color
             for _index in range(frame_count):
                 frame = av.VideoFrame.from_ndarray(image, format="rgb24")
@@ -232,6 +232,60 @@ class ContinuationTests(unittest.TestCase):
         self.assertEqual(assembled.shape, (2, 57))
         self.assertTrue(np.all(assembled[:, :9] == 1.0))
         self.assertTrue(np.all(assembled[:, 9:] == 2.0))
+
+    def test_720p_continuation_assembly_preserves_resolution_and_full_seam(self):
+        # Two 39-frame float windows exceed 512 MiB even at 720p. The
+        # streaming assembler must accept this without raising the budget.
+        with tempfile.TemporaryDirectory() as directory:
+            first = os.path.join(directory, "first.mp4")
+            second = os.path.join(directory, "second.mp4")
+            joined = os.path.join(directory, "joined.mp4")
+            self._write_video(first, (255, 0, 0), 48, 1280, 720)
+            self._write_video(second, (0, 0, 255), 48, 1280, 720)
+            concatenate_media_files([first, second], joined, overlap_frames=[0, 39])
+            with av.open(joined) as container:
+                stream = container.streams.video[0]
+                self.assertEqual((stream.width, stream.height, stream.frames), (1280, 720, 57))
+                for index, frame in enumerate(container.decode(video=0)):
+                    if index in (9, 28, 47):
+                        red, _, blue = frame.to_ndarray(format="rgb24")[0, 0]
+                        if index == 9:
+                            self.assertGreater(red, 240)
+                            self.assertLess(blue, 10)
+                        elif index == 47:
+                            self.assertGreater(blue, 240)
+                            self.assertLess(red, 10)
+                        else:
+                            self.assertLess(abs(int(red) - int(blue)), 10)
+                self.assertEqual(index + 1, 57)
+
+    def test_seam_decodes_one_pair_at_a_time_and_closes_both_sources(self):
+        decoded = [0, 0, 0]
+        closed = []
+        infos = [{"frames": 96, "width": 64, "height": 64}] * 3
+
+        def frames(path, info):
+            try:
+                for _ in range(info["frames"]):
+                    decoded[path] += 1
+                    yield av.VideoFrame.from_ndarray(np.zeros((64, 64, 3), dtype=np.uint8), format="rgb24")
+            finally:
+                closed.append(path)
+
+        with patch.object(continuation_module, "_iter_assembly_frames", side_effect=frames):
+            iterator = continuation_module._iter_crossfaded_video([0, 1, 2], [0, 39, 39], infos)
+            for _ in range(57):
+                next(iterator)
+            self.assertEqual(decoded, [57, 0, 0])
+            next(iterator)
+            self.assertEqual(decoded, [58, 1, 0])
+            for _ in range(38 + 18):
+                next(iterator)
+            self.assertEqual(decoded, [96, 57, 0])
+            next(iterator)
+            self.assertEqual(decoded, [96, 58, 1])
+            iterator.close()
+        self.assertEqual(closed, [0, 1, 2])
 
 
 if __name__ == "__main__":

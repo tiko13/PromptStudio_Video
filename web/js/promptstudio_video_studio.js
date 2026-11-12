@@ -1,4 +1,8 @@
+import { syncLanReconnect } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/lan-reconnect.js";
 import { watchExternalGeneration } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/external-generation.js";
+import { createChoiceController, hasChoices, recordChoiceStage, choiceStageOutputs } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/intermediate-choice.js";
+import { watchIntermediatePreview } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/intermediate-preview.js";
+import { createResponsiveShell } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/responsive-shell.js";
 import { copyEditorText } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/copy-editor.js";
 import { mountBackgroundTasks } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/background-tasks.js";
 import { frame, seconds, formatTime, parseTime, generatedFrames, timingPlan, shotDuration, editBoundary, changeDuration, guideRange, validateTimeline, createHistory } from './timeline-model.js';
@@ -22,12 +26,13 @@ let workflowReferenceController = null;
 import { downloadJobDiagnostics, fetchJobActivity, jobActivityText, jobRetryText, recoveredJobError } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/job-diagnostics.js";
 import { createVideoWorkflowTemplateBuilder, turboDisplayProfile, discoverWorkflowFiles, workflowResultOutputs } from "./workflow-adapter.js";
 import { app } from "/scripts/app.js";
+import { createTouchImageViewer } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/touch-media.js";
 import {createPollingScope} from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/polling.js";
 import {readSharedHealth} from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/shared-health.js";
 import { reconcileKeyedHistory, historySignature } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/keyed-history.js";
 import { backgroundTask, coalesceFrame, createSubmissionOrder } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/core/scheduling.js";
 import { backgroundData } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/core/background-data.js";
-import { storageSnapshot } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/core/storage-snapshot.js";
+import { storageSnapshot, projectChanges } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/core/storage-snapshot.js";
 import { createSubmissionJournal } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/submission-journal.js";
 import { workflowLibrarySignature } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/selected-workflow.js";
 import { readJsonSetting, writeJsonSetting, persistJsonSetting } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/settings/buffered-storage.js";
@@ -97,6 +102,7 @@ const IMAGE_CONSULT_SETTINGS_KEY = "promptstudio.promptStudio.consult.settings.v
 const CANVAS_MEDIA_ROLES = new Set(["first_frame", "last_frame", "video_edit", "video_continue"]);
 const DIRECTOR_MAX_IMAGES = 4;
 const DIRECTOR_IMAGE_USAGES = Object.freeze([
+  { value: "auto", label: "Automatic · use my message" },
   { value: "describe", label: "Describe only · no reference" },
   { value: "first_frame", label: "Use as first frame" },
   { value: "last_frame", label: "Use as last frame" },
@@ -670,6 +676,7 @@ function persistDirectorSessions() {
         pending_plan: session?.pending_plan || null,
         pending_job: session?.pending_job || null,
         draft_attachments: session?.draft_attachments || [],
+        semanticClarification: session?.semanticClarification || null,
         messages: Array.isArray(session?.messages) ? session.messages : [],
       }]),
   );
@@ -1013,7 +1020,7 @@ function renderDirectorReferenceGuide() {
     } else {
       card.append(el("span", "psvstudio-director-reference-kind", item.kind === "video" ? "VID" : "AUD"));
     }
-    const roleOptions = item.kind === "image" ? DIRECTOR_IMAGE_USAGES : referenceRoleOptions(item.kind);
+    const roleOptions = item.kind === "image" ? DIRECTOR_IMAGE_USAGES.filter(option => option.value !== "auto") : referenceRoleOptions(item.kind);
     const roleLabel = roleOptions.find(option => option.value === item.role)?.label || item.role;
     const details = el("span", "psvstudio-director-reference-details");
     details.append(el("strong", "", item.token), el("small", "", item.name), el("em", "", roleLabel));
@@ -1039,13 +1046,22 @@ function clipboardImageFiles(event) {
   return Array.from(event.clipboardData?.files || []).filter(directorImageFile);
 }
 
-async function addDirectorImages(fileList) {
+async function addDirectorImages(fileList, {semantic = false} = {}) {
   const project = activeProject();
   const dialog = state.directorDialog;
   if (!project || !dialog) return;
   const session = directorSession(project.id);
   const files = Array.from(fileList || []).filter(directorImageFile);
-  const remaining = Math.max(0, DIRECTOR_MAX_IMAGES - session.draft_attachments.length);
+  if (semantic && files.length !== 1) {
+    dialog.querySelector("#psvstudio-director-status").textContent = "Paste one image per message for automatic assignment. Use References for several images.";
+    return;
+  }
+  if (semantic && session.draft_attachments.some(item => item.usage !== "auto")) {
+    dialog.querySelector("#psvstudio-director-status").textContent = "Automatic assignment needs one attachment. Remove the other attachments or choose their roles manually.";
+    return;
+  }
+  const uploadId = semantic ? (session.semanticUploadId = makeId("semantic-upload")) : null;
+  const remaining = semantic ? 1 : Math.max(0, DIRECTOR_MAX_IMAGES - session.draft_attachments.length);
   if (!files.length) {
     dialog.querySelector("#psvstudio-director-status").textContent = "Director accepts image files only.";
     return;
@@ -1060,10 +1076,15 @@ async function addDirectorImages(fileList) {
       dialog.querySelector("#psvstudio-director-status").textContent = `Uploading ${file.name || "pasted image"} to ComfyUI input storage…`;
       const dimensions = await fileMediaDimensions(file, "image");
       const path = await uploadMediaFile(file);
-      session.draft_attachments.push({
-        id: makeId("director-image"), path, name: file.name || path.split("/").pop(), usage: "describe", reference_id: "",
+      const attachment = {
+        id: makeId("director-image"), path, name: file.name || path.split("/").pop(), usage: semantic ? "auto" : "describe", reference_id: "",
         source_width: dimensions?.width || 0, source_height: dimensions?.height || 0,
-      });
+      };
+      if (semantic) {
+        if (session.semanticUploadId !== uploadId) return;
+        session.draft_attachments = [attachment];
+        session.semanticClarification = null;
+      } else session.draft_attachments.push(attachment);
     } catch (error) {
       errors.push(`${file.name}: ${error.message || error}`);
     }
@@ -1112,6 +1133,10 @@ function commitDirectorImageReferences(project, attachments) {
       changed = true;
     }
     attachment.reference_id = reference.id;
+    if (attachment.semanticInstruction && reference.prompt !== attachment.semanticInstruction) {
+      reference.prompt = attachment.semanticInstruction;
+      changed = true;
+    }
   }
   if (!changed) return false;
   project.document.references.forEach(item => { item.label = ""; });
@@ -1128,7 +1153,7 @@ function invalidateReferenceSemantics(project) {
   project.document.retention_analysis = [];
 }
 
-function renderDirectorDialog() {
+function renderDirectorDialog({ forceEnd = false } = {}) {
   const dialog = state.directorDialog;
   const project = activeProject();
   const shot = selectedShot(project);
@@ -1151,7 +1176,7 @@ function renderDirectorDialog() {
   }
   const history = dialog.querySelector("#psvstudio-director-history");
   const namespace = directorSessionId(project.id);
-  const stickToEnd = history.dataset.historySession !== namespace
+  const stickToEnd = forceEnd || history.dataset.historySession !== namespace
     || history.scrollHeight - history.scrollTop - history.clientHeight < 80;
   history.dataset.historySession = namespace;
   const rows = [];
@@ -1412,7 +1437,7 @@ function ensureDirectorDialog() {
     if (!files.length) return;
     event.preventDefault();
     event.stopPropagation();
-    addDirectorImages(files);
+    addDirectorImages(files, {semantic: event.target?.id === "psvstudio-director-input"});
   });
   dialog.addEventListener("close", () => dialog.classList.remove("is-image-dragover"));
   dialog.querySelector("#psvstudio-director-input").addEventListener("keydown", event => {
@@ -1435,9 +1460,11 @@ function openDirector(scope = "shot", prefill = "") {
   const dialog = ensureDirectorDialog();
   const input = dialog.querySelector("#psvstudio-director-input");
   if (prefill || previousScope !== state.directorScope) input.value = prefill;
-  renderDirectorDialog();
   if (!dialog.open) dialog.showModal();
-  input.focus();
+  // Measure the visible dialog, including its phone/tablet layout, before
+  // placing a newly opened conversation at its latest message.
+  renderDirectorDialog({ forceEnd: true });
+  input.focus({ preventScroll: true });
 }
 
 function directorRequestPayload(project, shot, scope, attachments, messages, jobId) {
@@ -1757,7 +1784,7 @@ function resumeDirectorJobs() {
   }
 }
 
-function sendDirectorMessage() {
+async function sendDirectorMessage() {
   if (!state.apiConnected) {
     setStatus("ComfyUI disconnected — Video Studio is frozen.", "error");
     return;
@@ -1769,10 +1796,59 @@ function sendDirectorMessage() {
   let messageText = String(input?.value || "").trim();
   const scope = state.directorScope === "project" ? "project" : "shot";
   const projectScope = scope === "project";
-  if (!dialog || !project || (!projectScope && !shot) || directorSessionBusy(project.id, scope)) return;
+  if (!dialog || !project || (!projectScope && !shot) || state.directorBusy || directorSessionBusy(project.id, scope)) return;
   const session = directorSession(project.id, scope);
   const sessionId = directorSessionId(project.id, scope);
-  const attachments = directorRequestAttachments(project, session.draft_attachments);
+  let drafts = clone(session.draft_attachments);
+  if (drafts.some(item => item.usage === "auto")) {
+    if (isStructuredExtensionProject(project)) {
+      dialog.querySelector("#psvstudio-director-status").textContent = "New references are unavailable for structured extensions. Choose Describe only for discussion context.";
+      return;
+    }
+    if (drafts.length !== 1 || !messageText) {
+      dialog.querySelector("#psvstudio-director-status").textContent = "Attach one image and describe how to use it, or select roles manually.";
+      return;
+    }
+    const snapshot = JSON.stringify(project.document), draftSnapshot = JSON.stringify(session.draft_attachments);
+    const current = () => project.id === state.activeProjectId && scope === state.directorScope
+      && snapshot === JSON.stringify(project.document) && draftSnapshot === JSON.stringify(session.draft_attachments)
+      && input.value.trim() === messageText;
+    let semanticError = "";
+    state.directorBusy = true;
+    renderDirectorDialog();
+    dialog.querySelector("#psvstudio-director-status").textContent = "Assigning the pasted reference…";
+    try {
+      const {assignDirectorReference} = await import("./semantic-reference.js");
+      const pending = session.semanticClarification;
+      const request = pending?.path === drafts[0].path && pending.snapshot === snapshot
+        ? `${pending.text}\nClarification: ${pending.question}\nAnswer: ${messageText}` : messageText;
+      drafts = [await assignDirectorReference(api.fetchApi.bind(api), drafts[0], request, project.document, saveDirectorSettings(dialog))];
+      if (!current()) {
+        throw new Error("The project or attachment changed. Send the request again for the current inputs.");
+      }
+      session.semanticClarification = null;
+    } catch (error) {
+      semanticError = error.message;
+      if (error.name === "QwenClarificationNeeded" && current()) {
+        const previous = session.semanticClarification;
+        session.semanticClarification = {path: drafts[0].path, snapshot,
+          text: previous?.snapshot === snapshot && previous?.path === drafts[0].path ? `${previous.text}\nAnswer: ${messageText}` : messageText,
+          question: error.message};
+        session.messages.push({id: makeId("director-message"), role: "user", text: messageText, created_at: Date.now()},
+          {id: makeId("director-message"), role: "assistant", text: error.message, created_at: Date.now()});
+        input.value = "";
+        persistDirectorSessions();
+      }
+      dialog.querySelector("#psvstudio-director-status").textContent = error.message;
+      return;
+    } finally {
+      state.directorBusy = false;
+      renderDirectorDialog();
+      if (semanticError) dialog.querySelector("#psvstudio-director-status").textContent = semanticError;
+    }
+  }
+  const attachments = directorRequestAttachments(project, drafts);
+  for (const attachment of attachments) attachment.semanticInstruction = drafts.find(item => item.id === attachment.id)?.semanticInstruction;
   if (!messageText && !attachments.length) return;
   if (!messageText) messageText = projectScope
     ? "Inspect the attached image in the context of the entire video. Suggest concrete production improvements and propose multi-shot changes when useful."
@@ -2358,7 +2434,7 @@ function projectIsEmpty(project) {
   return (project.name || "Untitled video") === "Untitled video"
     && !String(project.brief || "").trim()
     && !(project.generations || []).length
-    && (project.workflow_id || "") === (state.workflows[0]?.id || "")
+    && (project.workflow_id || "") === (workflowDefaults().video || state.workflows[0]?.id || "")
     && !directorProjectSessionHasContent(project.id)
     && projectDocumentMatchesDefault(project);
 }
@@ -2754,7 +2830,12 @@ function closeVideoDrawer({ restoreFocus = false } = {}) {
   return true;
 }
 
+const responsiveShell = createResponsiveShell({ panel: () => state.panel, drawers: [
+  { selector: '.psvstudio-sidebar', open: '[data-drawer="projects"]', trigger: '#psvstudio-mobile-projects', label: 'Projects', handle: '.psvstudio-sidebar-header', side: 'left' },
+  { selector: '.psvstudio-inspector', open: '[data-drawer="inspector"]', trigger: '#psvstudio-mobile-inspector', label: 'Shots', handle: '.psvstudio-inspector-header', side: 'right' },
+] });
 function installTransientUiDismissal(ownerDocument) {
+  responsiveShell.mount(ownerDocument);
   installMediaDrop(ownerDocument);
 }
 
@@ -2892,7 +2973,7 @@ function writeProjectDraft() {
   projectDraftScheduler.cancel();
   const write = ++videoDraftWrite;
   const record = {version:1, mutation:state.projectMutation,
-    base:state.projectBase, projects:state.projects, revision:state.projectRevision,
+    ...projectChanges(state.projects, state.projectBase), revision:state.projectRevision,
     active_project_id:state.activeProjectId, saved_at:Date.now()};
   videoDraftPending = videoDraftOutbox.putReceipt(draftTabKey("video"),record).then(() => {
     if (write === videoDraftWrite) {
@@ -3053,8 +3134,10 @@ async function persistProjects({ immediate = false } = {}) {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const mutation = state.projectMutation;
       const savedSnapshot = storageSnapshot(state.projects);
-      const body = await backgroundData('project-store', {projects:savedSnapshot,base:state.projectBase,
-        revision:state.projectRevision,activeId:state.activeProjectId});
+      const changes = projectChanges(savedSnapshot, state.projectBase);
+      const body = await backgroundData('encode', {version:2, projects:changes.projects,
+        deletedProjectIds:changes.deletedProjectIds, partial:true,
+        revision:state.projectRevision,active_project_id:state.activeProjectId});
       const response = await api.fetchApi(PROJECTS_ENDPOINT, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -3169,7 +3252,7 @@ async function loadProjects() {
   state.projectPageCursor = data.nextCursor || null;
   state.projectHasMore = Boolean(data.hasMore);
   state.projects = Array.isArray(data.projects) ? data.projects : [];
-  state.projectBase = clone(state.projects);
+  state.projectBase = storageSnapshot(state.projects);
   state.projectRevision = Number(data.revision || 0);
   state.activeProjectId = data.active_project_id || state.projects[0]?.id || null;
   state.selectedShotId = activeProject()?.document?.shots?.[0]?.id || null;
@@ -3229,7 +3312,7 @@ async function loadOlderProjects() {
     for (const project of data.projects) {
       if (state.projects.some(item => item.id === project.id) || state.projectBase.some(item => item.id === project.id)) continue;
       state.projects.push(project);
-      state.projectBase.push(clone(project));
+      state.projectBase.push(storageSnapshot(project));
     }
     state.projectPageCursor = data.nextCursor || null;
     state.projectHasMore = Boolean(data.hasMore);
@@ -3286,6 +3369,7 @@ function projectPendingGenerationCount(project) {
 }
 
 function deleteProject(projectId) {
+  videoChoices.invalidate(projectId);
   const index = state.projects.findIndex(project => project.id === projectId);
   if (index < 0) return;
   const project = state.projects[index];
@@ -3388,7 +3472,7 @@ function resetProject() {
   }
   synchronizeGeometryCanvas(project);
   project.brief = "";
-  project.workflow_id = state.workflows[0]?.id || "";
+  project.workflow_id = workflowDefaults().video || state.workflows[0]?.id || "";
   project.additional_input_selections = {};
   project.generations = [];
   state.selectedShotId = document.shots[0].id;
@@ -3704,7 +3788,7 @@ try {
     }
     for (const project of state.projects) {
       if (!pendingGenerationRestore(project) && !project.workflow_id) {
-        project.workflow_id = state.workflows[0]?.id || "";
+        project.workflow_id = workflowDefaults().video || state.workflows[0]?.id || "";
       }
     }
     if (announce) {
@@ -3990,6 +4074,9 @@ function generationByPromptId(promptId) {
 function updateGeneration(promptId, changes) {
   const record = generationByPromptId(promptId);
   if (!record) return;
+  if (Array.isArray(record.generation.choiceStages) && changes.outputs?.length) {
+    record.generation.choiceStages = recordChoiceStage(record.generation.choiceStages, promptId, changes.outputs);
+  }
   Object.assign(record.generation, changes, { updated_at: Date.now() });
   record.project.updated_at = Date.now();
   markProjectChanged({ project: record.project });
@@ -4007,6 +4094,7 @@ function stopGenerationPolling(promptId) {
 }
 
 async function cancelVideoGeneration(projectId, generationId) {
+  videoChoices.invalidate(projectId);
   const project = state.projects.find(item => item.id === projectId);
   const generation = project?.generations.find(item => String(item.id) === String(generationId));
   if (!project || !generation || ["complete", "error", "cancelled"].includes(generation.status)) return;
@@ -4049,6 +4137,7 @@ function markGenerationExecuting(promptId) {
 }
 
 function failGeneration(promptId, message) {
+  void videoChoices.complete(promptId, false);
   const id = String(promptId || "");
   const record = generationByPromptId(id);
   const error = String(message || "Generation failed because ComfyUI stopped processing it.");
@@ -4088,6 +4177,7 @@ function setApiConnected(connected) {
   const panel = state.panel;
   if (!panel) return;
   const banner = panel.querySelector("#psvstudio-api-connection");
+  syncLanReconnect(api, banner, connected);
   panel.dataset.apiConnected = connected ? "true" : "false";
   if (banner) banner.hidden = connected;
   renderSystemStatusSummary();
@@ -4224,7 +4314,10 @@ function pollGeneration(promptId) {
             return;
           }
           if (item.status?.completed) {
-            if (outputs.length && record.generation.kind === "extension") {
+            const awaitingChoice = await videoChoices.complete(id, outputs.length > 0);
+            if (awaitingChoice) {
+              updateGeneration(id, {status: "complete", outputs, error: ""});
+            } else if (outputs.length && record.generation.kind === "extension") {
               const assemblyOutputs = collectHistoryOutputs(
                 item,
                 [record.generation.assembly_result_node_id],
@@ -4280,11 +4373,19 @@ function pollGeneration(promptId) {
 }
 
 const reserveVideoSubmission = createSubmissionOrder();
-async function queueSnapshot(project, workflow, snapshot, metadata, existingGeneration = null) {
+const videoChoices = createChoiceController({fetchApi: (...args) => api.fetchApi(...args),
+  changed: () => { if (state.panel) renderPreview(); }, reportError: error => setStatus(error.message || String(error), "error")});
+
+async function queueSnapshot(project, workflow, snapshot, metadata, existingGeneration = null, choiceContinuation = null) {
+  if (hasChoices(snapshot) && metadata.kind === "extension") {
+    throw new Error("Interactive Choice workflows do not support H3 motion-context extensions. Use a standard H3 continuation workflow.");
+  }
+  const choiceRevision = choiceContinuation ? null : videoChoices.invalidate(project.id);
   const submission = reserveVideoSubmission();
   try {
   const generationId = existingGeneration?.id || makeId("generation");
-  if (existingGeneration?.preparation_kind !== "replay") {
+  const submissionId = choiceContinuation ? makeId("submission") : generationId;
+  if (!choiceContinuation && existingGeneration?.preparation_kind !== "replay") {
     if (workflowReferenceController?.uploading(project.id)) throw new Error("Wait for workflow image uploads to finish.");
     // Base submissions capture before compilation yields. Continuations retain
     // the reference nodes already frozen in their source snapshot.
@@ -4297,24 +4398,27 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
     );
     applyImageOutputSettings(snapshot);
   }
-  if (existingGeneration?.preparation_kind === "base") applyVideoAdapters(snapshot, workflow, metadata.document);
+  if (!choiceContinuation && existingGeneration?.preparation_kind === "base") applyVideoAdapters(snapshot, workflow, metadata.document);
   const savedSnapshot = clone(snapshot);
   const provenance = await captureRuntimeProvenance(savedSnapshot, "video", {
     projectId:project.id, generationId, parentGenerationId:metadata.parent_generation_id || "",
   });
   if (existingGeneration?.status === "cancelled") return;
-  const queuedSnapshot = clone(snapshot);
-  const instrumentation = instrumentGenerationSnapshot(
+  const preparedChoice = await videoChoices.prepare(project.id, snapshot, workflow.result_node_ids, choiceContinuation, choiceRevision);
+  const queuedSnapshot = clone(preparedChoice.snapshot);
+  const instrumentation = hasChoices(snapshot) ? {contextPath: "", assemblyResultNodeId: ""} : instrumentGenerationSnapshot(
     queuedSnapshot, workflow, project, generationId, metadata,
   );
   const { contextPath: contextLatentPath, assemblyResultNodeId } = instrumentation;
-  tagSubmission(queuedSnapshot, generationId);
+  tagSubmission(queuedSnapshot, submissionId);
   if (existingGeneration) Object.assign(existingGeneration, {
+    submission_id: submissionId,
+    ...(choiceContinuation ? {prompt_id: ""} : {}),
     status: "queueing", document: clone(metadata.document), compiled_prompt: metadata.compiled_prompt,
     resolved_mode: metadata.resolved_mode, frame_count: metadata.frame_count,
     effective_duration: metadata.effective_duration, workflow_snapshot: savedSnapshot, provenance,
     context_latent_path: contextLatentPath, assembly_result_node_id: assemblyResultNodeId,
-    result_node_ids: clone(workflow.result_node_ids), result_fields: clone(workflow.result_fields),
+    result_node_ids: clone(preparedChoice.resultIds), result_fields: clone(workflow.result_fields),
     kind: metadata.kind || "base", parent_generation_id: metadata.parent_generation_id || "",
     root_generation_id: metadata.root_generation_id || generationId, depth: Math.max(0, Number(metadata.depth || 0)),
     total_effective_duration: Number(metadata.total_effective_duration || metadata.effective_duration || 0),
@@ -4350,7 +4454,25 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
       handoffToken = String(result.handoff_token || "");
     }
     if (existingGeneration?.status === "cancelled") return;
-    queued = await api.queuePrompt(-1, queuedSnapshot);
+    try { queued = await api.queuePrompt(-1, queuedSnapshot); }
+    catch (error) { videoChoices.abort(preparedChoice); throw error; }
+    if (!queued?.prompt_id) videoChoices.abort(preparedChoice);
+    if (queued?.prompt_id) videoChoices.bind(preparedChoice, queued.prompt_id, async continuation => {
+      const owner = state.projects.find(item => item.id === project.id);
+      const current = owner?.generations.find(item => item.id === generationId);
+      if (!current) throw new Error("The originating Choice generation no longer exists.");
+      try {
+        return await queueSnapshot(owner, workflow, clone(savedSnapshot), clone(metadata), current, continuation);
+      } catch (error) {
+        const failedProject = state.projects.find(item => item.id === project.id);
+        const failed = failedProject?.generations.find(item => item.id === generationId);
+        if (failed) {
+          Object.assign(failed, {status: "error", error: error.message || String(error), updated_at: Date.now()});
+          markProjectChanged({project: failedProject, render: true});
+        }
+        throw error;
+      }
+    });
     if (queued?.prompt_id && existingGeneration?.status !== "cancelled" && existingGeneration) {
       Object.assign(existingGeneration, { prompt_id: String(queued.prompt_id), status: "queued", updated_at: Date.now() });
       markProjectChanged({ project });
@@ -4382,6 +4504,7 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
   const generation = existingGeneration || {};
   Object.assign(generation, {
     id: generationId,
+    submission_id: submissionId,
     prompt_id: String(promptId),
     status: "queued",
     error: "",
@@ -4396,9 +4519,10 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
     provenance,
     context_latent_path: contextLatentPath,
     assembly_result_node_id: assemblyResultNodeId,
-    result_node_ids: clone(workflow.result_node_ids),
+    result_node_ids: clone(preparedChoice.resultIds),
     result_fields: clone(workflow.result_fields),
-    outputs: [],
+    outputs: choiceContinuation ? clone(generation.outputs || []) : [],
+    ...(hasChoices(savedSnapshot) ? {choiceStages: choiceContinuation ? clone(generation.choiceStages || []) : []} : {}),
     segment_outputs: [],
     assembly_outputs: [],
     kind: metadata.kind || "base",
@@ -4407,10 +4531,11 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
     depth: Math.max(0, Number(metadata.depth || 0)),
     total_effective_duration: Number(metadata.total_effective_duration || metadata.effective_duration || 0),
     ...(metadata.continuation ? { continuation: clone(metadata.continuation) } : {}),
-    created_at: Date.now(),
+    created_at: generation.created_at || Date.now(),
     updated_at: Date.now(),
   });
   if (!existingGeneration) project.generations.unshift(generation);
+  if (choiceContinuation) rememberGenerationView(project, {id: generationId, part: "full"});
   const pendingGenerationProgress = state.pendingGenerationProgress ||= new Map();
   const earlyProgress = pendingGenerationProgress.get(String(promptId));
   // The prompt ID is attached before the acceptance save and GPU handoff finish.
@@ -4433,6 +4558,7 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
 }
 
 async function generateProject() {
+  videoChoices.invalidate(activeProject()?.id);
   if (workflowReferenceController?.uploading(activeProject()?.id)) return setStatus("Wait for workflow image uploads to finish.", "warning");
   if (!state.apiConnected) {
     setStatus("ComfyUI disconnected — Video Studio is frozen.", "error");
@@ -5376,7 +5502,10 @@ function renderPreview() {
   const {generation, part} = generationView(project);
   const output = part === "segment" ? generation?.segment_outputs?.[0] : generation?.outputs?.[0];
   const url = outputUrl(output);
-  const key = JSON.stringify([project?.id, generationId(generation), part, url]);
+  const imageOutput = /\.(png|jpe?g|webp|avif)$/i.test(String(output?.filename || ""));
+  const choiceImages = part === "full" ? choiceStageOutputs(generation?.choiceStages)
+    .filter(item => /\.(png|jpe?g|webp|avif)$/i.test(String(item.filename))) : [];
+  const key = JSON.stringify([project?.id, generationId(generation), part, url, choiceImages]);
   const matchesTimeline = Boolean(url && selectedPreviewMatchesTimeline(project, generation, part));
   let video = preview.querySelector("video");
   const previousKey = preview.dataset.mediaKey;
@@ -5388,7 +5517,28 @@ function renderPreview() {
     video = null;
     preview.replaceChildren();
     preview.dataset.mediaKey = key;
-    if (url) {
+    let mediaParent = preview;
+    if (choiceImages.length) {
+      const gallery = el("div", "psvstudio-choice-gallery");
+      for (const item of choiceImages) {
+        const card = el("div", "psvstudio-choice-image");
+        const stage = generation.choiceStages.findLast(stage => stage.outputs.some(ref => outputUrl(ref) === outputUrl(item)));
+        card.dataset.choicePromptId = stage?.promptId || "";
+        const image = el("img"); image.src = outputUrl(item); image.alt = item.filename;
+        image.loading = "lazy"; card.append(image); gallery.append(card);
+        watchIntermediatePreview(image, item, {container: card, intermediate: true});
+      }
+      if (url && !imageOutput) {
+        mediaParent = el("div", "psvstudio-choice-video"); gallery.append(mediaParent);
+      }
+      preview.append(gallery);
+    }
+    if (url && imageOutput && !choiceImages.length) {
+      const image = el("img"); image.src = url; image.alt = "Intermediate image";
+      image.style.cssText = "width:100%;height:100%;object-fit:contain";
+      preview.append(image);
+      watchIntermediatePreview(image, output, {container: preview, intermediate: hasChoices(generation?.workflow_snapshot)});
+    } else if (url && !imageOutput) {
       video = el("video");
       video.controls = true;
       video.preload = "metadata";
@@ -5397,15 +5547,15 @@ function renderPreview() {
       video.setAttribute("aria-label", `${generationTitle(project, generation)} · ${part === "segment" ? "Extension only" : "Full video"}`);
       enforceSingleVideoPlayback(video);
       video.addEventListener("error", () => {
-        if (preview.dataset.mediaKey === key && video.parentNode === preview && !preview.querySelector(".psvstudio-playback-error")) preview.append(el("div", "psvstudio-playback-error", "This output could not be played. It may be missing or use an unsupported format."));
+        if (preview.dataset.mediaKey === key && preview.contains(video) && !preview.querySelector(".psvstudio-playback-error")) preview.append(el("div", "psvstudio-playback-error", "This output could not be played. It may be missing or use an unsupported format."));
       });
-      preview.append(video);
+      mediaParent.append(video);
     }
   }
   if (video && url) {
     video.dataset.timelinePreview = String(matchesTimeline);
     video.loop = state.loopingGenerations.has(`${project.id}:${generationId(generation)}`);
-  } else {
+  } else if (!url || !imageOutput) {
     const message = generation ? GENERATION_PENDING_LABELS[generation.status] || "Preparing video…"
       : project ? "Your production starts here" : "Create your first video project";
     const emptyKey = JSON.stringify([message, generation?.error]);
@@ -5419,6 +5569,12 @@ function renderPreview() {
       preview.dataset.emptyMessage = emptyKey;
     }
   }
+  if (choiceImages.length) {
+    preview.querySelectorAll(":scope > .studio-choice-overlay").forEach(node => node.remove());
+    for (const card of preview.querySelectorAll(".psvstudio-choice-image")) {
+      videoChoices.mount(card, card.dataset.choicePromptId, !state.apiConnected);
+    }
+  } else videoChoices.mount(preview, generation?.prompt_id, !state.apiConnected);
   if (previousKey !== key || previousLink !== video?.dataset.timelinePreview) renderTimeline();
   // Keep focused result actions and the native player intact through progress updates.
   const detailKey = JSON.stringify([key, generation?.status, generation?.error, generation?.workflow_name,
@@ -6347,7 +6503,7 @@ function renderGuideRanges(project, lane, scale, width) {
     }
     const range = guideRange(reference, total);
     const label = referenceDisplayLabel(project.document.references, reference);
-    const marker = button(`${reference.kind === 'image' ? '◆' : '▰'} ${label}`, () => showMediaPreview(reference, label));
+    const marker = button(`${reference.kind === 'image' ? '◆' : '▰'} ${label}`, event => showMediaPreview(reference, label, event.currentTarget));
     marker.dataset.guideId = reference.id;
     marker.classList.add('psvstudio-guide-range');
     marker.classList.toggle('is-invalid', range.overflow);
@@ -6412,7 +6568,7 @@ function renderMediaLane() {
     const sourceName = reference.name || reference.path || "Media";
     const thumbnailButton = button("", event => {
       event.stopPropagation();
-      showMediaPreview(reference, displayLabel);
+      showMediaPreview(reference, displayLabel, event.currentTarget);
     }, "psvstudio-media-thumbnail");
     thumbnailButton.title = `Preview ${displayLabel}`;
     thumbnailButton.ariaLabel = thumbnailButton.title;
@@ -6540,7 +6696,8 @@ function renderMediaLane() {
   });
 }
 
-function showMediaPreview(reference, displayLabel = "Media") {
+function showMediaPreview(reference, displayLabel = "Media", trigger = state.panel.ownerDocument.activeElement) {
+  let touchViewer = null;
   const dialog = el("dialog", "psvstudio-media-preview-dialog");
   dialog.setAttribute("aria-label", `${displayLabel} preview`);
   const header = el("header", "psvstudio-media-preview-header");
@@ -6579,9 +6736,14 @@ function showMediaPreview(reference, displayLabel = "Media") {
     event.preventDefault();
     dialog.close();
   });
-  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  dialog.addEventListener("close", () => {
+    touchViewer?.dispose(); dialog.remove();
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+  }, { once: true });
   state.panel.ownerDocument.body.append(dialog);
   dialog.showModal();
+  const image = body.querySelector('img');
+  if (image) touchViewer = createTouchImageViewer({ host: dialog, image, trigger, dismiss: () => dialog.close() });
 }
 
 function showMediaLibrary(project = activeProject()) {
@@ -6614,7 +6776,7 @@ function showMediaLibrary(project = activeProject()) {
       const sourceName = reference.name || reference.path || "Media";
       const url = mediaInputUrl(reference);
       const card = el("article", "psvstudio-media-library-card");
-      const preview = button("", () => showMediaPreview(reference, displayLabel), "psvstudio-media-library-preview");
+      const preview = button("", event => showMediaPreview(reference, displayLabel, event.currentTarget), "psvstudio-media-library-preview");
       preview.title = `Preview ${displayLabel}`;
       preview.ariaLabel = preview.title;
       if (reference.kind === "image" && url) {
@@ -7678,6 +7840,8 @@ function renderInspector() {
   const content = state.panel?.querySelector("#psvstudio-inspector-content");
   const project = activeProject();
   if (!content) return;
+  const adaptersOpen = content.querySelector('.psvstudio-adapters')?.open
+    ?? !state.panel.ownerDocument.defaultView.matchMedia('(max-width: 1400px), (any-pointer: coarse)').matches;
   content.replaceChildren();
   const heading = state.panel.querySelector("#psvstudio-inspector-title");
   if (heading) heading.textContent = "Shots";
@@ -7685,7 +7849,7 @@ function renderInspector() {
     content.append(el("div", "psvstudio-empty", "Create a project to begin building shots."));
     return;
   }
-  content.append(createVideoAdapterControls({ project, workflow: selectedWorkflow(project), catalog: videoAdapterCatalog,
+  content.append(createVideoAdapterControls({ project, workflow: selectedWorkflow(project), catalog: videoAdapterCatalog, open: adaptersOpen,
     modelSnapshot: pendingGenerationRestore(project)?.generation?.workflow_snapshot
       || project.extension_source?.workflow_snapshot || selectedWorkflow(project)?.snapshot,
     disabled: isStructuredExtensionProject(project) || Boolean(pendingGenerationRestore(project)),
@@ -8232,12 +8396,16 @@ function buildPanel() {
           <button type="button" data-promptstudio-studio-mode="video" data-available="true" aria-pressed="true">Video</button>
         </div>
         <input id="psvstudio-project-title" class="psvstudio-title-field" aria-label="Project name" placeholder="${PLACEHOLDERS.projectTitle}" />
-        <span id="psvstudio-save-state" class="psvstudio-save-state">Saved</span>
         <span class="psvstudio-topbar-spacer"></span>
+        <div class="psvstudio-project-tools" role="region" aria-label="Project tools">
+        <span id="psvstudio-save-state" class="psvstudio-save-state">Saved</span>
         <div class="psvstudio-workflow-choice">
           <select id="psvstudio-workflow" class="psvstudio-workflow-select" aria-label="Video workflow"></select>
-          <button id="psvstudio-default-workflow" class="psvstudio-button" type="button">Make default workflow</button>
         </div>
+        <details class="studio-compact-disclosure psvstudio-tools-menu" data-studio-disclosure="compact" data-studio-menu open>
+        <summary>Tools</summary>
+        <div class="studio-disclosure-content">
+        <button id="psvstudio-default-workflow" class="psvstudio-button" type="button">Make default workflow</button>
         <button id="psvstudio-refresh-workflows" class="psvstudio-button psvstudio-icon-button" type="button" title="Refresh [PSV] workflows" aria-label="Refresh [PSV] workflows">↻</button>
         <button id="psvstudio-install-workflows" class="psvstudio-button" type="button">Install workflows</button>
         <details id="psvstudio-kobold-control" class="psvstudio-kobold-control" data-state="checking">
@@ -8273,6 +8441,8 @@ function buildPanel() {
         <button id="psvstudio-compile-preview" class="psvstudio-button" type="button">Prompt</button>
         <button id="psvstudio-duplicate" class="psvstudio-button" type="button">Duplicate</button>
         <button id="psvstudio-reset" class="psvstudio-button psvstudio-button-danger" type="button" title="Reset this project while retaining its reference media">Reset</button>
+        </div></details>
+        </div>
         <button id="psvstudio-mobile-inspector" class="psvstudio-button psvstudio-icon-button" type="button" title="Shots" aria-label="Shots" aria-controls="psvstudio-shots-drawer" aria-expanded="false">☷</button>
       </header>
       <div class="psvstudio-workspace">
@@ -8589,7 +8759,7 @@ async function recoverVideoSubmission(project, operation) {
     let missingChecks = 0;
     while (!controller.signal.aborted && operation.status === "queueing" && !operation.prompt_id) {
       let promptId;
-      try { promptId = await findSubmittedPrompt(api, operation.id); }
+      try { promptId = await findSubmittedPrompt(api, operation.submission_id || operation.id); }
       catch (_) {
         await new Promise(resolve => setTimeout(resolve, 1500));
         continue;

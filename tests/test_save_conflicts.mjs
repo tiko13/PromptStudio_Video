@@ -9,8 +9,9 @@ import {archiveDraft} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/chat
 import {applyImageOutputSettings} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/settings/image-output.js";
 import {backgroundTask, createSubmissionOrder} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/core/scheduling.js";
 import {backgroundData} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/core/background-data.js";
-import {storageSnapshot} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/core/storage-snapshot.js";
+import {storageSnapshot, projectChanges} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/core/storage-snapshot.js";
 import {createSubmissionJournal} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/generation/submission-journal.js";
+import {createChoiceController, hasChoices} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/generation/intermediate-choice.js";
 
 const source = fs.readFileSync(new URL("../web/js/promptstudio_video_studio.js", import.meta.url), "utf8");
 function functionSource(name) {
@@ -48,9 +49,10 @@ function harness(server, shared = {}) {
   let loseAcknowledgement = false;
   let onPut = null;
   const context = vm.createContext({ validateStoreResponse, archiveDraft, showRecoveredProjectDrafts: async () => {}, state, structuredClone, localStorage, sessionStorage, Map, Set, console,
+    hasChoices, videoChoices:createChoiceController({fetchApi:async()=>{throw Error("Unexpected choice request in ordinary queue test");}}),
     videoDraftOutbox, videoDraftPending:Promise.resolve(true), videoDraftWrite:0,
     videoSubmissionJournal:createSubmissionJournal('video','generations',{outbox:videoDraftOutbox,prefix:'submission:'}),
-    backgroundTask, backgroundData, storageSnapshot, reserveVideoSubmission:createSubmissionOrder(),
+    backgroundTask, backgroundData, storageSnapshot, projectChanges, reserveVideoSubmission:createSubmissionOrder(),
     draftTabKey:product=>product, showDraftStorageFailure() {}, clearDraftStorageFailure() {},
     projectDraftScheduler: createDraftScheduler(() => {}),
     captureRuntimeProvenance:async()=>({version:1}),
@@ -166,6 +168,24 @@ test("record deletion versus editing conflicts and explicit choices preserve IDs
   assert.equal(conflicts[0].path, "projects[a]");
   assert.deepEqual(plain(client.merge(base, [], remote, [], "projects", new Map([["projects[a]", "remote"]]))), remote);
   assert.deepEqual(plain(client.merge(base, [], remote, [], "projects", new Map([["projects[a]", "local"]]))), []);
+});
+
+test("incremental recovery restores edits and deletions without removing unchanged projects", async () => {
+  const server = {revision:1, projects:[project('a'),project('b'),project('c')]};
+  const client = harness(server);
+  client.edit(projects => { projects[0].name='unsaved name'; projects.splice(1,1); });
+  await client.context.videoDraftPending;
+  const draft = client.outboxRecords.get('video');
+  assert.deepEqual(plain(draft.projects.map(item=>item.id)),['a']);
+  assert.deepEqual(plain(draft.base.map(item=>item.id)),['a','b']);
+  const reloaded = harness(server,client);
+  await reloaded.context.loadProjects();
+  assert.deepEqual(plain(reloaded.state.projects.map(item=>item.id)),['a','c']);
+  assert.equal(reloaded.state.projects[0].name,'unsaved name');
+  assert.equal(reloaded.state.projects[1].name,'c');
+  await reloaded.save({immediate:true});
+  assert.deepEqual(server.projects.map(item=>item.id),['a','c']);
+  assert.equal(server.projects[0].name,'unsaved name');
 });
 
 test("generation envelope stays atomic; independent generation appends merge", () => {

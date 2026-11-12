@@ -2,11 +2,11 @@ import { createSearchableSelect } from "/extensions/ComfyUI_PromptStudio/js/prom
 import { createModelDetailsButton } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/model-metadata.js";
 import { videoAdapterLoaders, adapterMatchesType } from "./video-adapters.js";
 
-export function createVideoAdapterControls({ project, workflow, catalog, modelSnapshot = workflow?.snapshot, disabled = false, onChange, onRefresh }) {
+export function createVideoAdapterControls({ project, workflow, catalog, modelSnapshot = workflow?.snapshot, disabled = false, open = true, onChange, onRefresh }) {
   const loaders = videoAdapterLoaders(workflow);
   const root = document.createElement("details");
   root.className = "psvstudio-adapters";
-  root.open = true;
+  root.open = open;
   const summary = document.createElement("summary"); summary.textContent = "LoRAs & reference adapters";
   root.append(summary);
   const body = document.createElement("div"); body.className = "promptstudio-lora-groups"; root.append(body);

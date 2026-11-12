@@ -14,7 +14,7 @@ Video Studio probes media and validates reference counts, trim ranges and the ag
 | Audio streaming chunks | At most 4,096 samples by default; continuation encoder uses 1,024 |
 | Materialized exact-audio mix | 300 seconds and 256 MiB per buffer; 1,000 clips |
 | Continuation lineage | 2â€“200 segments, at most 3,600 source seconds |
-| Continuation seam memory | Two 39-frame windows subject to the 512 MiB RGB working budget |
+| Continuation seam memory | Two streaming decoders; one frame pair blended at a time, with four RGB float-frame equivalents reserved within 512 MiB |
 | Saved H3 context | 128 MiB file/tensor budget; batch 1, 24 video channels, 32Ã—2 audio channels; supported compact context frame clocks only |
 | Processing deadline | 600 seconds, checked between decode/encode/mux units |
 

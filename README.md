@@ -496,7 +496,7 @@ The current response advertises API version 1, prompt-document version 1, the
 Open the standalone page at:
 
 ```text
-http://127.0.0.1:8188/extensions/PromptStudio_Video/prompt_studio_video.html
+http://127.0.0.1:8188/PromptStudio?mode=video
 ```
 
 Video Studio discovers saved ComfyUI workflows whose filenames begin with

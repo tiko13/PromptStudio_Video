@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-from collections import deque
 import json
 import math
 import ntpath
@@ -483,8 +482,9 @@ def _probe_blend_streams(paths, overlaps):
             geometry = (int(stream.width or 0), int(stream.height or 0))
             if not all(geometry):
                 raise ValueError("A continuation source has invalid video dimensions")
-            geometry_check_frames = max(1, CONTINUATION_CONTEXT_FRAMES * 2)
-            check_geometry(*geometry, geometry_check_frames)
+            # Assembly streams the seam pair by pair, not as IMAGE tensors.
+            # Reserve working space for decoded frames and RGB blend buffers.
+            check_geometry(*geometry, 4)
             if canvas is None:
                 canvas = geometry
             elif geometry != canvas:
@@ -526,56 +526,66 @@ def _decode_audio_array(path, sample_rate, layout, wanted_samples):
     return audio_array(path, sample_rate, end=int(wanted_samples) / sample_rate, layout=layout)
 
 
+def _iter_assembly_frames(path, info):
+    import av
+
+    with av.open(path, mode="r") as container:
+        frames = iter(container.decode(video=0))
+        for _ in range(int(info["frames"])):
+            checkpoint()
+            frame = next(frames, None)
+            if frame is None:
+                raise ValueError("A continuation source ended before its declared frame count")
+            if (frame.width, frame.height) != (info["width"], info["height"]):
+                raise ValueError("A continuation source changes dimensions mid-stream")
+            yield frame
+        if next(frames, None) is not None:
+            raise ValueError("Video exceeds its declared frame count")
+
+
 def _iter_crossfaded_video(paths, overlaps, infos):
     import av
     import numpy as np
 
-    pending = deque()
-    for index, path in enumerate(paths):
-        incoming = int(overlaps[index])
-        hold = int(overlaps[index + 1]) if index + 1 < len(paths) else 0
-        with av.open(path, mode="r") as container:
-            frames = iter(container.decode(video=0))
+    # Pause the preceding decoder at its seam, then advance both decoders
+    # together. No full overlap window (or accumulated lineage) stays in RAM.
+    previous = current = None
+    try:
+        for index, path in enumerate(paths):
+            incoming = int(overlaps[index])
+            hold = int(overlaps[index + 1]) if index + 1 < len(paths) else 0
+            current = _iter_assembly_frames(path, infos[index])
             if incoming:
-                prefix = []
-                for _position in range(incoming):
-                    checkpoint()
-                    try:
-                        prefix.append(next(frames))
-                    except StopIteration as exc:
-                        raise ValueError("A continuation source ended inside its overlap") from exc
-                if len(pending) != incoming:
+                if previous is None:
                     raise ValueError("The preceding source does not contain the required seam window")
                 denominator = max(1, incoming - 1)
-                for position, (previous, current) in enumerate(zip(pending, prefix)):
-                    if (previous.width, previous.height) != (current.width, current.height):
-                        raise ValueError("Continuation overlap frames use different dimensions")
+                for position in range(incoming):
+                    checkpoint()
                     alpha = position / denominator
-                    first = previous.to_ndarray(format="rgb24").astype(np.float32)
-                    second = current.to_ndarray(format="rgb24").astype(np.float32)
-                    blended = np.clip(
-                        np.rint(first * (1.0 - alpha) + second * alpha), 0, 255
-                    ).astype(np.uint8)
-                    yield av.VideoFrame.from_ndarray(blended, format="rgb24")
-                pending.clear()
-            decoded_count = incoming
-            for frame in frames:
-                checkpoint()
-                decoded_count += 1
-                if decoded_count > int(infos[index]["frames"]) + 1:
-                    raise ValueError("Video exceeds its declared frame count")
-                if (int(frame.width), int(frame.height)) != (
-                    int(infos[index]["width"]),
-                    int(infos[index]["height"]),
-                ):
-                    raise ValueError("A continuation source changes dimensions mid-stream")
-                pending.append(frame)
-                if len(pending) > hold:
-                    yield pending.popleft()
-        if len(pending) != hold:
-            raise ValueError("A continuation source does not contain its outgoing seam window")
-    while pending:
-        yield pending.popleft()
+                    first = next(previous).to_ndarray(format="rgb24").astype(np.float32)
+                    second = next(current).to_ndarray(format="rgb24").astype(np.float32)
+                    first *= 1.0 - alpha
+                    second *= alpha
+                    first += second
+                    np.rint(first, out=first)
+                    np.clip(first, 0, 255, out=first)
+                    yield av.VideoFrame.from_ndarray(first.astype(np.uint8), format="rgb24")
+                    del first, second
+                next(previous, None)  # Validate the preceding source's end.
+                previous.close()
+                previous = None
+            for _ in range(int(infos[index]["frames"]) - incoming - hold):
+                yield next(current)
+            if hold:
+                previous, current = current, None
+            else:
+                next(current, None)  # Validate frame count even on the final source.
+                current.close()
+                current = None
+    finally:
+        for iterator in (previous, current):
+            if iterator is not None:
+                iterator.close()
 
 
 def _iter_owned_audio(paths, overlaps, infos, sample_rate, layout, wanted_total, chunk_size=1024):

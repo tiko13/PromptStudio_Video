@@ -1,4 +1,5 @@
 import { createWorkflowAdapter } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/workflow-adapter.js";
+import { hasChoices, validateChoiceGraph } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/intermediate-choice.js";
 export { discoverWorkflowFiles, workflowResultOutputs } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/workflow-adapter.js";
 
 export const TURBO_POLICY_VERSION = 1;
@@ -10,12 +11,17 @@ export function createVideoWorkflowTemplateBuilder({ app }) {
       const directors = nodes.filter(record => record.type === "PSV_MiniMaxH3Director");
       if (directors.length !== 1) throw new Error(`Workflow needs exactly one executable Prompt Studio MiniMax H3 Director; found ${directors.length}.`);
       const results = nodes.filter(record => record.type === "SaveVideo");
-      if (results.length !== 1) throw new Error(`Workflow needs exactly one executable native Save Video node; found ${results.length}.`);
+      if (!hasChoices(snapshot) && results.length !== 1) throw new Error(`Workflow needs exactly one executable native Save Video node; found ${results.length}.`);
+      validateChoiceGraph(snapshot, results.map(record => String(record.id)));
+      if (hasChoices(snapshot)) {
+        snapshot.workflow.extra ||= {};
+        snapshot.workflow.extra.promptstudio_choice_results = results.map(record => String(record.id));
+      }
       return {
         id: file.path, path: file.path,
         name: String(file.path).replaceAll("\\", "/").split("/").at(-1).replace(/\.json$/i, ""),
         adapter: "minimax_h3", director_node_id: directors[0].id,
-        result_node_ids: [results[0].id], result_fields: ["videos", "gifs", "images"],
+        result_node_ids: results.map(record => String(record.id)), result_fields: ["videos", "gifs", "images"],
         additionalInputs, snapshot, source_modified: Number(file.modified || 0),
         updated_at: Date.now(), stale: false, error: "",
       };

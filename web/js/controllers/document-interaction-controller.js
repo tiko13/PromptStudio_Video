@@ -54,7 +54,8 @@ export function createVideoDocumentInteractionController({ state, isFileDrag, cl
       || !state.panel
       || state.panel.hidden
       || state.panel.ownerDocument !== ownerDocument
-      || state.panel.querySelector("dialog[open]")
+      || ownerDocument.querySelector("dialog[open]")
+      || event.target.matches?.('[role="combobox"][aria-expanded="true"]')
     ) return;
     if (closeSystemStatus({ restoreFocus: true }) || closeVideoDrawer({ restoreFocus: true })) {
       event.preventDefault();

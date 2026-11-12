@@ -6,6 +6,9 @@ export function mountTransport(host, { duration, position, onPosition, media = n
   const bar = doc.createElement('div'); bar.className = 'psvstudio-transport';
   let playing = false, disposed = false, raf = 0, last = 0, time = Math.max(0, Math.min(duration, position || 0));
   let markIn = Math.min(Math.max(0, range?.in || 0), duration - 1 / FPS);
+  // Keep the default end relative to the timeline as its duration changes.
+  // Only Set Out should save an absolute playback limit across remounts.
+  let outAtEnd = range?.out == null;
   let markOut = Math.max(markIn + 1 / FPS, Math.min(duration, range?.out ?? duration));
   let loop = Boolean(range?.loop);
   const button = (name, action) => { const b = doc.createElement('button'); b.type = 'button'; b.className = 'psvstudio-button'; b.textContent = name; b.addEventListener('click', action); bar.append(b); return b; };
@@ -24,13 +27,13 @@ export function mountTransport(host, { duration, position, onPosition, media = n
   const rangeText = doc.createElement('small');
   const rangeChanged = () => {
     rangeText.textContent = `In ${formatTime(markIn, unit)} · Out ${formatTime(markOut, unit)}`;
-    onRange({ in: markIn, out: markOut, loop });
+    onRange({ in: markIn, out: outAtEnd ? null : markOut, loop });
   };
   button('Set In', () => { markIn = Math.min(frame(time) / FPS, markOut - 1 / FPS); rangeChanged(); });
-  button('Set Out', () => { markOut = Math.max(markIn + 1 / FPS, frame(time) / FPS); rangeChanged(); });
+  button('Set Out', () => { outAtEnd = false; markOut = Math.max(markIn + 1 / FPS, frame(time) / FPS); rangeChanged(); });
   const loopButton = button('Loop range', () => { loop = !loop; loopButton.setAttribute('aria-pressed', String(loop)); rangeChanged(); });
   loopButton.setAttribute('aria-pressed', String(loop));
-  button('Clear range', () => { markIn = 0; markOut = duration; rangeChanged(); });
+  button('Clear range', () => { markIn = 0; outAtEnd = true; markOut = duration; rangeChanged(); });
   bar.append(rangeText); rangeChanged();
   const note = doc.createElement('small'); note.textContent = media ? 'Saved take preview · edits require a new render' : 'Timing rehearsal · no rendered media'; bar.append(note);
   const paint = () => { if (doc.activeElement !== input) input.value = formatTime(time, unit); onPosition(time); };

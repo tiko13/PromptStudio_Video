@@ -60,6 +60,19 @@ class ForbiddenWordsTests(unittest.TestCase):
         with self.assertRaisesRegex(PromptDocumentError, "syntax"):
             compile_prompt(base_document())
 
+    def test_self_containing_replacement_survives_compilation_and_revalidation(self):
+        self.save("cinematic", "richly cinematic", replacement_mode="verbatim")
+        compiled = compile_prompt(base_document())
+        self.assertIn("richly cinematic", compiled)
+        self.assertEqual(shared_rules().enforce(compiled), compiled)
+        self.assertEqual(compile_prompt(base_document(prompt_override="CINEMATIC street")),
+                         "richly cinematic street")
+        self.assertEqual(compile_prompt(base_document(prompt_override="richly cinematic street")),
+                         "richly cinematic street")
+        messages, _ = build_provider_messages({"document": base_document(), "scope": "project",
+            "messages": [{"role": "user", "text": "Rephrase the style"}]})
+        self.assertIn("except inside an exact configured verbatim replacement", messages[0]["content"])
+
     def test_director_receives_rules_even_when_existing_document_is_forbidden(self):
         self.save("cinematic")
         messages, _ = build_provider_messages({"document": base_document(), "scope": "project", "messages": [{"role": "user", "text": "Rephrase the style"}]})

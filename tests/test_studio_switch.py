@@ -79,7 +79,8 @@ class UnifiedStudioContractTests(unittest.TestCase):
         self.assertNotIn("margin-left: auto", switch_rule)
 
     def test_legacy_video_page_redirects_to_unified_video_mode(self):
-        self.assertIn("prompt_studio.html?mode=video", self.page)
+        self.assertIn("/PromptStudio?mode=video", self.page)
+        self.assertIn('window.location.replace("/PromptStudio?mode=video")', self.redirect)
         self.assertIn("promptstudio_video_redirect.js", self.page)
         self.assertIn('pathname.endsWith("/prompt_studio_video.html")', self.redirect)
 
