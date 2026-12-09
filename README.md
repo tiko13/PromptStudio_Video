@@ -533,7 +533,7 @@ Third-party dependencies and model weights retain their respective licenses.
 ## Development checks
 
 ```powershell
-C:\EasyDiffusion\ComfyUI\venv\Scripts\python.exe -m unittest discover -s tests -v
+E:\EasyDiffusion\ComfyUI\venv\Scripts\python.exe -m unittest discover -s tests -v
 node --check web\js\promptstudio_video_studio.js
 node --check web\js\promptstudio_video_redirect.js
 git diff --check

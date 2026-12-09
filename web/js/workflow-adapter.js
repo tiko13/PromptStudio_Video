@@ -1,6 +1,6 @@
 import { createWorkflowAdapter } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/workflow-adapter.js";
 import { hasChoices, validateChoiceGraph } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/intermediate-choice.js";
-export { discoverWorkflowFiles, workflowResultOutputs } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/workflow-adapter.js";
+export { discoverWorkflowFiles, restoreSubgraphWidgetValues, workflowResultOutputs } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/workflow-adapter.js";
 
 export const TURBO_POLICY_VERSION = 1;
 

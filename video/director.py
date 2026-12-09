@@ -19,7 +19,6 @@ from .director_policy import (
 )
 
 from .compiler import compile_prompt
-from .vocabulary import shared_rules
 from .contracts import (
     CAMERA_TYPES,
     RETENTION_RELATIONSHIPS,
@@ -1123,9 +1122,6 @@ def build_provider_messages(data):
             + f"\nEND AUTHORITATIVE MINIMAX H3 {guide_name.upper()} VIDEO PROMPT WRITING GUIDE",
             "semantics",
         ))
-    vocabulary_instruction = shared_rules().instruction()
-    if vocabulary_instruction:
-        policy_modules.append(PolicyModule("forbidden_words", vocabulary_instruction, "semantics"))
     system_message, policy_metadata = compose_policy(policy_modules)
     messages = [
         {"role": "system", "content": system_message},

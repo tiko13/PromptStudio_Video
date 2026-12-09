@@ -191,6 +191,7 @@ body:has(.psvstudio-app[data-api-connected="false"]) dialog[class*="psvstudio-"]
 .psvstudio-project-row[data-active="true"] { background: rgba(141, 115, 255, .13); border-color: rgba(151, 126, 255, .42); box-shadow: inset 3px 0 0 var(--psv-accent); }
 .psvstudio-project { width: 100%; display: grid; gap: 4px; padding: 9px 10px; color: var(--psv-text); background: transparent; border: 1px solid transparent; border-radius: 11px; text-align: left; cursor: pointer; }
 .psvstudio-project:hover { background: rgba(255, 255, 255, .055); }
+.psvstudio-project[aria-busy="true"] { outline: 2px solid currentColor; outline-offset: -2px; cursor: progress; }
 .psvstudio-project[aria-current="true"] { background: transparent; }
 .psvstudio-project strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .psvstudio-project small { color: var(--psv-muted); }
@@ -384,6 +385,7 @@ body.psvstudio-dragging-shot, body.psvstudio-dragging-shot * { cursor: grabbing 
 .psvstudio-status-chip[data-status="error"] { color: var(--psv-error); background: rgba(145, 48, 61, .22); }
 .psvstudio-status-chip[data-status="queued"], .psvstudio-status-chip[data-status="generating"] { color: var(--psv-warn); background: rgba(133, 93, 33, .24); }
 .psvstudio-progress { height: 5px; overflow: hidden; background: rgba(255, 255, 255, .08); border-radius: 999px; }
+.psvstudio-generation-body > .promptstudio-step-progress { display: block; width: 100%; height: 5px; margin: 0 0 -3px; accent-color: #36ba71; }
 .psvstudio-progress > span { display: block; width: var(--progress, 10%); height: 100%; background: var(--psv-accent); transition: width .2s ease; }
 
 .psvstudio-inspector-content { display: grid; gap: 7px; padding: 0 10px 14px; }

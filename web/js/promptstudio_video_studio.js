@@ -16,19 +16,19 @@ let videoAdapterCatalog = null;
 let videoAdapterCatalogRequest = null;
 import { validateStoreResponse } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/chat/store-response.js";
 import { workflowDefaults, setWorkflowDefault, markDefaultWorkflowOptions } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/settings/workflow-defaults.js";
-import { applyImageOutputSettings } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/settings/image-output.js";
+import { applyImageOutputSettings, commitImageOutputSettings } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/settings/image-output.js";
 import { mountImageOutputSettings } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/image-output-settings.js";
-import { thinkingModeEnablesReasoning } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/llm/status.js";
+import { llmActivityLabel, llmGeneratedTokenCount, thinkingModeEnablesReasoning } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/llm/status.js";
 import { workflowHelpFacts } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/help-context.js";
 import { createEditReferenceController } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/edit-reference.js";
 import { applyWorkflowReferences, workflowReferenceValues } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/reference-inputs.js";
 let workflowReferenceController = null;
 import { downloadJobDiagnostics, fetchJobActivity, jobActivityText, jobRetryText, recoveredJobError } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/job-diagnostics.js";
-import { createVideoWorkflowTemplateBuilder, turboDisplayProfile, discoverWorkflowFiles, workflowResultOutputs } from "./workflow-adapter.js";
+import { createVideoWorkflowTemplateBuilder, turboDisplayProfile, discoverWorkflowFiles, restoreSubgraphWidgetValues, workflowResultOutputs } from "./workflow-adapter.js";
 import { app } from "/scripts/app.js";
 import { createTouchImageViewer } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/touch-media.js";
 import {createPollingScope} from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/polling.js";
-import {readSharedHealth} from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/shared-health.js";
+import {monitorProviderHealth, readSharedHealth, setStatusProperty} from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/shared-health.js";
 import { reconcileKeyedHistory, historySignature } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/keyed-history.js";
 import { backgroundTask, coalesceFrame, createSubmissionOrder } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/core/scheduling.js";
 import { backgroundData } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/core/background-data.js";
@@ -37,12 +37,14 @@ import { createSubmissionJournal } from "/extensions/ComfyUI_PromptStudio/js/pro
 import { workflowLibrarySignature } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/selected-workflow.js";
 import { readJsonSetting, writeJsonSetting, persistJsonSetting } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/settings/buffered-storage.js";
 import { tagSubmission, findSubmittedPrompt, interruptedSubmissionMessage } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/recovery.js";
+import { sidebarRecords, rememberSummaries, detailLoader } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/chat/sidebar-records.js";
 import { createResultComparison, videoComparisonRecord } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/result-comparison.js";
 import { captureRuntimeProvenance, reviewReplay } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/replay-review.js";
-import { createDraftOutbox, createDraftScheduler, draftTabKey, showDraftStorageFailure, clearDraftStorageFailure } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/chat/draft-outbox.js";
+import { createDraftOutbox, draftTabKey, showDraftStorageFailure, clearDraftStorageFailure } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/chat/draft-outbox.js";
 import { archiveDraft, showDraftReviews, draftDifferences, applyDraftDifference } from '/extensions/ComfyUI_PromptStudio/js/prompt-studio/chat/draft-review.js';
 import { createFeatureController, movePanelPreservingFocus } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/feature-controller.js";
 import { createVideoGenerationProgressController } from "./controllers/generation-progress-controller.js";
+import { planSamplerStep, samplerStepTotal, updateSamplerBar } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/sampler-progress.js";
 import { createVideoDocumentInteractionController } from "./controllers/document-interaction-controller.js";
 import { requireHistoryIndex, prepareHistoryIndex } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/history-maintenance.js";
 import { installDialogFocus } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/dialog-focus.js";
@@ -66,11 +68,6 @@ const videoDraftOutbox = createDraftOutbox();
 const videoSubmissionJournal = createSubmissionJournal('video', 'generations');
 let videoDraftPending = Promise.resolve(true);
 let videoDraftWrite = 0;
-const projectDraftScheduler = createDraftScheduler(writeProjectDraft);
-window.addEventListener("pagehide", () => projectDraftScheduler.flush());
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") projectDraftScheduler.flush();
-});
 const CHANNEL_NAME = "promptstudio.video.standalone.v1";
 const DIRECTOR_TYPE = "PSV_MiniMaxH3Director";
 const TURBO_PROFILE_TYPE = "PSV_MiniMaxH3TurboProfile";
@@ -150,7 +147,6 @@ const state = {
   panel: null,
   popup: null,
   bridgeChannel: null,
-  bridgePresenceTimer: null,
   serverPresenceRequest: null,
   serverPresenceQueued: false,
   latestServerPresence: null,
@@ -165,12 +161,13 @@ const state = {
   projectRevision: 0,
   projectMutation: 0,
   projectSavedMutation: 0,
-  projectSaveTimer: null,
   projectSaveChain: Promise.resolve(),
   projectBase: [],
+  projectSummaries: new Map(),
   projectConflicts: [],
   projectDraftKey: "",
   projectDraftError: "",
+  dismissedProjectSaveError: null,
   workflows: [],
   workflowRevision: 0,
   defaultWorkflowSetupPrompted: false,
@@ -407,19 +404,6 @@ function llmProviderDisplayName(provider) {
   ];
 }
 
-function llmActivityLabel(status = {}, thinkingEnabled = false) {
-  if (status.generation_phase === "thinking") return "Thinking";
-  if (status.generation_phase === "generating") return "Processing";
-  if (status.generation_phase === "thinking_or_generating" || thinkingEnabled) return "Thinking / processing";
-  return "Processing";
-}
-
-function llmGeneratedTokenCount(status = {}) {
-  if (status.generated_tokens == null || status.generated_tokens === "") return null;
-  const tokens = Number(status.generated_tokens);
-  return Number.isFinite(tokens) && tokens >= 0 ? Math.trunc(tokens) : null;
-}
-
 function saveDirectorSettings(dialog = state.directorDialog) {
   if (!dialog) return directorSettings();
   const shared = directorSettings();
@@ -462,35 +446,34 @@ function renderSystemStatusSummary() {
     || state.comfyRestartBusy;
   const unhealthy = !state.apiConnected || llmUnhealthy;
   const stateName = state.apiConnected && state.loraStudioGeneration?.reserved ? "busy" : (unhealthy ? "offline" : (processing ? "busy" : "idle"));
-  control.dataset.state = stateName;
-  control.querySelector("summary").title = stateName === "offline"
+  setStatusProperty(control.dataset, "state", stateName);
+  setStatusProperty(control.querySelector("summary"), "title", stateName === "offline"
     ? "System status: attention needed"
-    : (stateName === "busy" ? "System status: processing" : "System status: ready");
-  label.textContent = stateName === "offline"
+    : (stateName === "busy" ? "System status: processing" : "System status: ready"));
+  const summaryLabel = stateName === "offline"
     ? "Status: attention needed"
     : (stateName === "busy" ? "Status: processing" : "Status: ready");
-
-  if (state.apiConnected && state.loraStudioGeneration?.reserved) label.textContent = state.loraStudioGeneration.label;
+  setStatusProperty(label, "textContent", state.apiConnected && state.loraStudioGeneration?.reserved ? state.loraStudioGeneration.label : summaryLabel);
 
   if (!state.apiConnected) {
-    comfyDetail.textContent = "Not responding";
-    comfyDetail.dataset.state = "offline";
+    setStatusProperty(comfyDetail, "textContent", "Not responding");
+    setStatusProperty(comfyDetail.dataset, "state", "offline");
   } else if (state.comfyRestartBusy) {
-    comfyDetail.textContent = "Restart requested";
-    comfyDetail.dataset.state = "busy";
+    setStatusProperty(comfyDetail, "textContent", "Restart requested");
+    setStatusProperty(comfyDetail.dataset, "state", "busy");
   } else if (state.loraStudioGeneration?.reserved) {
-    comfyDetail.textContent = state.loraStudioGeneration.label;
-    comfyDetail.dataset.state = "busy";
+    setStatusProperty(comfyDetail, "textContent", state.loraStudioGeneration.label);
+    setStatusProperty(comfyDetail.dataset, "state", "busy");
   } else if (comfyProcessing) {
     const queued = Math.max(0, Number(state.comfyQueueRemaining) || 0);
-    comfyDetail.textContent = queued ? `Processing · ${queued} queued` : "Processing";
-    comfyDetail.dataset.state = "busy";
+    setStatusProperty(comfyDetail, "textContent", queued ? `Processing · ${queued} queued` : "Processing");
+    setStatusProperty(comfyDetail.dataset, "state", "busy");
   } else {
-    comfyDetail.textContent = "Connected and ready";
-    comfyDetail.dataset.state = "idle";
+    setStatusProperty(comfyDetail, "textContent", "Connected and ready");
+    setStatusProperty(comfyDetail.dataset, "state", "idle");
   }
-  restart.disabled = state.comfyRestartBusy || !state.apiConnected;
-  restart.textContent = state.comfyRestartBusy ? "Restarting…" : "Restart ComfyUI";
+  setStatusProperty(restart, "disabled", state.comfyRestartBusy || !state.apiConnected);
+  setStatusProperty(restart, "textContent", state.comfyRestartBusy ? "Restarting…" : "Restart ComfyUI");
 }
 
 function renderLlmStatus(status = {}) {
@@ -510,28 +493,28 @@ function renderLlmStatus(status = {}) {
   const reachable = status.reachable === true;
   const busy = !isOllama && reachable && status.busy === true;
   state.llmStatusSnapshot = { ...status, provider };
-  control.dataset.provider = provider;
-  heading.textContent = providerName;
+  setStatusProperty(control.dataset, "provider", provider);
+  setStatusProperty(heading, "textContent", providerName);
   const characters = Number(status.generated_characters);
   const generatedTokens = llmGeneratedTokenCount(status);
   const activity = llmActivityLabel(status, thinkingModeEnablesReasoning(directorSettings().thinking_mode));
-  detail.textContent = status.message || (busy
+  setStatusProperty(detail, "textContent", status.message || (busy
     ? `${activity}${generatedTokens != null
       ? ` · ${generatedTokens.toLocaleString()} tokens`
       : (Number.isFinite(characters) && characters > 0 ? ` · ${characters.toLocaleString()} characters` : "")}`
-    : (reachable ? "Ready for local requests." : `${providerName} could not be reached.`));
+    : (reachable ? "Ready for local requests." : `${providerName} could not be reached.`)));
   const modelName = typeof status.model === "string" ? status.model.trim() : "";
-  model.textContent = modelName || (reachable ? "Unavailable" : "—");
-  model.title = modelName;
-  vision.textContent = status.vision === true ? "Yes" : (status.vision === false ? "No" : (reachable ? "Unknown" : "—"));
-  vision.dataset.state = status.vision === true ? "available" : (status.vision === false ? "unavailable" : "unknown");
-  stop.hidden = isOllama;
-  stopHelp.hidden = isOllama;
-  stop.disabled = !busy || state.koboldAbortBusy;
-  stop.textContent = state.koboldAbortBusy ? "Stopping…" : "Force stop processing";
-  stopHelp.textContent = isLlamacpp
+  setStatusProperty(model, "textContent", modelName || (reachable ? "Unavailable" : "—"));
+  setStatusProperty(model, "title", modelName);
+  setStatusProperty(vision, "textContent", status.vision === true ? "Yes" : (status.vision === false ? "No" : (reachable ? "Unknown" : "—")));
+  setStatusProperty(vision.dataset, "state", status.vision === true ? "available" : (status.vision === false ? "unavailable" : "unknown"));
+  setStatusProperty(stop, "hidden", isOllama);
+  setStatusProperty(stopHelp, "hidden", isOllama);
+  setStatusProperty(stop, "disabled", !busy || state.koboldAbortBusy);
+  setStatusProperty(stop, "textContent", state.koboldAbortBusy ? "Stopping…" : "Force stop processing");
+  setStatusProperty(stopHelp, "textContent", isLlamacpp
     ? "Stops Video Studio text streams only. Manage the Llama.cpp server in Prompt Studio settings."
-    : "Stops LLM processing only. KoboldCpp stays loaded.";
+    : "Stops LLM processing only. KoboldCpp stays loaded.");
   renderSystemStatusSummary();
 }
 
@@ -620,8 +603,9 @@ function studioPollingScope() {
 }
 function startKoboldStatusMonitor() {
   if (state.koboldStatusTimer) return;
-  state.koboldStatusTimer = studioPollingScope().add(refreshKoboldStatus,{interval:KOBOLD_STATUS_POLL_MS,
-    background:() => state.directorBusy || state.generationPollers.size > 0});
+  state.koboldStatusTimer = monitorProviderHealth(studioPollingScope(), state.panel.querySelector("#psvstudio-kobold-control"),
+    refreshKoboldStatus, () => state.directorBusy || state.generationPollers.size > 0 || state.llmStatusSnapshot?.busy,
+    KOBOLD_STATUS_POLL_MS);
 }
 
 function directorSessions() {
@@ -1815,6 +1799,7 @@ async function sendDirectorMessage() {
       && input.value.trim() === messageText;
     let semanticError = "";
     state.directorBusy = true;
+    state.koboldStatusTimer?.wake();
     renderDirectorDialog();
     dialog.querySelector("#psvstudio-director-status").textContent = "Assigning the pasted reference…";
     try {
@@ -1930,6 +1915,7 @@ async function applyDirectorProposal(messageId) {
   const proposal = clone(message.proposal);
   const variantId = selectedDirectorVariant(message)?.id;
   state.directorBusy = true;
+  state.koboldStatusTimer?.wake();
   renderDirectorDialog();
   try {
     const response = await api.fetchApi(DIRECTOR_PREVIEW_ENDPOINT, {
@@ -1964,6 +1950,7 @@ async function applyDirectorProposal(messageId) {
     session.updated_at = Date.now();
     persistDirectorSessions();
     markProjectChanged({ render: true });
+    void persistProjects();
     setStatus(`${message.proposal.summary} Applied after document validation.`, "ready");
     if (state.directorDialog?.open) state.directorDialog.close();
   } catch (error) {
@@ -2558,6 +2545,7 @@ async function handoffPromptStudioImage(value) {
   if (reference.roles.some(role => CANVAS_MEDIA_ROLES.has(role))) synchronizeGeometryCanvas(project);
   invalidateReferenceSemantics(project);
   markProjectChanged({ render: true });
+  void persistProjects();
   const displayLabel = referenceDisplayLabel(project.document.references, reference);
   setStatus(`${displayLabel} was added from Prompt Studio.`, "ready");
   return { projectId: project.id, projectName: project.name || "Untitled video", referenceId: reference.id };
@@ -2847,7 +2835,7 @@ function isVideoStudioControl(control) {
 }
 
 function isDisconnectedAllowedControl(control) {
-  if (control?.dataset?.psvstudioAllowDisconnected === "true") return true;
+  if (control?.dataset?.psvstudioAllowDisconnected === "true" || control?.dataset?.promptstudioAllowDisconnected === "true") return true;
   if (!control?.closest?.("dialog")) return false;
   const label = String(control.getAttribute?.("aria-label") || control.title || control.textContent || "").trim();
   return /^(close|cancel|done)\b/i.test(label);
@@ -2872,7 +2860,7 @@ function freezeDisconnectedControls(root = state.panel) {
 
 function setSaveState(message) {
   const status = state.panel?.querySelector("#psvstudio-save-state");
-  if (status) status.textContent = message;
+  if (status && status.textContent !== message) status.textContent = message;
 }
 
 const pendingDocumentHistories = new Set();
@@ -2911,11 +2899,8 @@ function markProjectChanged({ render = false, project = activeProject(), documen
   }
   if (project) project.updated_at = Date.now();
   state.projectMutation += 1;
-  projectDraftScheduler.schedule();
   refreshProjectPresence();
-  setSaveState("Saving…");
-  if (state.projectSaveTimer) clearTimeout(state.projectSaveTimer);
-  state.projectSaveTimer = setTimeout(() => { void persistProjects().catch(() => {}); }, 450);
+  setSaveState("Unsaved changes");
   if (render) renderAll();
 }
 
@@ -2970,7 +2955,6 @@ function projectDraftKey() {
 }
 
 function writeProjectDraft() {
-  projectDraftScheduler.cancel();
   const write = ++videoDraftWrite;
   const record = {version:1, mutation:state.projectMutation,
     ...projectChanges(state.projects, state.projectBase), revision:state.projectRevision,
@@ -3013,15 +2997,24 @@ function applyProjectMerge(projects) {
 }
 
 function showProjectSaveFailure(error) {
-  const durable = writeProjectDraft();
+  writeProjectDraft();
+  const message = String(error.message || error);
+  if (!state.projectConflicts.length && state.dismissedProjectSaveError === message) return;
   setSaveState(state.projectConflicts.length ? "Save conflict" : "Save failed");
-  setStatus(`${error.message || error} ${durable ? "Local draft retained." : state.projectDraftError}`, "error");
+  setStatus(String(error.message || error), "error");
   const status = state.panel?.querySelector("#psvstudio-save-state");
   if (!status) return;
   const button = status.ownerDocument.createElement("button");
   button.textContent = state.projectConflicts.length ? "Review conflicts" : "Retry save";
   button.addEventListener("click", () => state.projectConflicts.length ? reviewProjectConflicts() : persistProjects());
-  status.append(" ", button);
+  const dismiss = status.ownerDocument.createElement("button");
+  dismiss.textContent = "Dismiss warning";
+  dismiss.dataset.psvstudioAllowDisconnected = "true";
+  dismiss.addEventListener("click", () => {
+    state.dismissedProjectSaveError = message;
+    setSaveState("Unsaved changes");
+  });
+  status.append(" ", button, dismiss);
 }
 
 async function reviewProjectConflicts() {
@@ -3096,17 +3089,23 @@ async function reviewProjectConflicts() {
   } catch (error) { showProjectSaveFailure(error); }
 }
 
-async function fetchProjectStore({ page = false, cursor = null } = {}) {
+async function fetchProjectStore({ page = false, cursor = null, ids = null } = {}) {
   const params = new URLSearchParams();
+  params.set("sidebar", "1");
+  params.set("limit", page ? "20" : "1");
   if (page) {
-    params.set("limit", "20");
-    params.set("include_active", "1");
-    params.set("include_pending", "1");
+    if (!cursor) {
+      params.set("include_active", "1");
+      params.set("include_pending", "1");
+    }
     if (cursor) {
       params.set("before_updated", String(cursor.updated_at));
       params.set("before_created", String(cursor.created_at));
       params.set("before_id", cursor.id);
     }
+  } else {
+    const records = ids || [...state.projectBase, ...state.projects].map(project => project.id);
+    for (const id of new Set(records)) params.append("edited_project", id);
   }
   const url = `${PROJECTS_ENDPOINT}${params.size ? `?${params}` : ""}`;
   let response = await api.fetchApi(url);
@@ -3123,21 +3122,37 @@ async function fetchProjectStore({ page = false, cursor = null } = {}) {
   return data;
 }
 
-async function persistProjects({ immediate = false } = {}) {
-  if (state.projectSaveTimer) clearTimeout(state.projectSaveTimer);
-  state.projectSaveTimer = null;
+function applyCompiledProjectDocument(project, source, document) {
+  if (JSON.stringify(project.document) !== JSON.stringify(source) || JSON.stringify(source) === JSON.stringify(document)) return;
+  project.document = document;
+  project.brief = document.main_description || "";
+  void persistProjects({ generationOnly: true, compiled: { id: project.id, source, document: clone(document) } });
+}
+
+async function persistProjects({ immediate = false, generationOnly = false, compiled = null } = {}) {
   if (!immediate && state.projectMutation === state.projectSavedMutation) return { ok: true };
+  const mutation = state.projectMutation;
+  const activeId = state.activeProjectId;
+  // Freeze at submission, before asynchronous storage or a subsequent edit.
+  const submitted = storageSnapshot(state.projects);
   const operation = state.projectSaveChain.catch(() => {}).then(() => backgroundTask(async () => {
-    if (!immediate && state.projectMutation === state.projectSavedMutation) return { ok: true };
-    writeProjectDraft();
+    const baseline = new Map(state.projectBase.map(project => [project.id, project]));
+    let savedSnapshot = submitted.map(project => {
+      const base = baseline.get(project.id);
+      if (!base || (!generationOnly && project.id === activeId)) return project;
+      const saved = { ...base, generations: project.generations, updated_at: project.updated_at };
+      if (compiled?.id === project.id && JSON.stringify(base.document) === JSON.stringify(compiled.source)) {
+        saved.document = compiled.document;
+        saved.brief = compiled.document.main_description || "";
+      }
+      return saved;
+    });
     if (state.projectConflicts.length) throw new Error("Review competing project edits before saving.");
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const mutation = state.projectMutation;
-      const savedSnapshot = storageSnapshot(state.projects);
       const changes = projectChanges(savedSnapshot, state.projectBase);
       const body = await backgroundData('encode', {version:2, projects:changes.projects,
         deletedProjectIds:changes.deletedProjectIds, partial:true,
-        revision:state.projectRevision,active_project_id:state.activeProjectId});
+        revision:state.projectRevision,active_project_id:activeId});
       const response = await api.fetchApi(PROJECTS_ENDPOINT, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -3147,13 +3162,13 @@ async function persistProjects({ immediate = false } = {}) {
       if (response.status === 409) {
         const remote = await fetchProjectStore();
         const conflicts = [];
-        const merged = mergeProjectVersions(state.projectBase, state.projects, remote.projects, conflicts);
+        const merged = mergeProjectVersions(state.projectBase, savedSnapshot, remote.projects, conflicts);
         state.projectConflicts = conflicts;
         if (conflicts.length) throw new Error(`Competing edits at ${conflicts.map(item => item.path).join(", ")}. Review conflicts before saving.`);
-        applyProjectMerge(merged);
+        applyProjectMerge(mergeProjectVersions(savedSnapshot, state.projects, merged));
+        savedSnapshot = merged;
         state.projectBase = clone(remote.projects);
         state.projectRevision = Number(remote.revision || 0);
-        writeProjectDraft();
         renderAll();
         continue;
       }
@@ -3164,17 +3179,17 @@ async function persistProjects({ immediate = false } = {}) {
         !savedSnapshot.some(saved => saved.id === project.id)).map(project => project.id))
         .catch(error => console.warn('Submission checkpoint cleanup failed.', error));
       state.projectBase = savedSnapshot;
+      state.dismissedProjectSaveError = null;
       state.projectConflicts = [];
       state.projectSavedMutation = Math.max(state.projectSavedMutation, mutation);
       await videoDraftPending;
       await videoDraftOutbox.acknowledge(draftTabKey("video"),mutation).catch(() => {});
-      setSaveState(state.projectSavedMutation === state.projectMutation ? "Saved" : "Saving…");
-      if (state.projectSavedMutation !== state.projectMutation) { writeProjectDraft(); void persistProjects().catch(() => {}); }
-      else {
-        state.projectDraftError = "";
-        clearDraftStorageFailure(state.panel?.querySelector(".psvstudio-sidebar"), { mutation });
-        try { localStorage.removeItem(projectDraftKey()); } catch (_) { /* Saving succeeded; an old draft is safe to reconcile. */ }
-      }
+      const unsaved = projectChanges(state.projects, state.projectBase).projects.length > 0;
+      if (unsaved) state.projectSavedMutation = Math.min(state.projectSavedMutation, state.projectMutation - 1);
+      setSaveState(unsaved ? "Unsaved changes" : "Saved");
+      state.projectDraftError = "";
+      clearDraftStorageFailure(state.panel?.querySelector(".psvstudio-sidebar"), { mutation });
+      try { localStorage.removeItem(projectDraftKey()); } catch (_) { /* The server acknowledged the submitted changes. */ }
       return { ok: true, revision: state.projectRevision };
     }
     throw new Error("Projects kept changing in another browser. Retry save.");
@@ -3200,7 +3215,7 @@ async function applyReviewedProjectDraft(item) {
   if (state.projects.some(project => (project.generations || []).some(generation => ['queued', 'running', 'validating', 'compiling'].includes(generation.status)))) {
     throw new Error('Wait for current generation work to finish, then apply this change.');
   }
-  applyDraftDifference(await fetchProjectStore(), item);
+  applyDraftDifference(await fetchProjectStore({ids:[item.path[1].id]}), item);
   await state.projectSaveChain.catch(() => {});
   if (state.projectMutation !== state.projectSavedMutation) await persistProjects({ immediate: true });
   const operation = state.projectSaveChain.catch(() => {}).then(() => saveReviewedProjectDifference(item));
@@ -3210,7 +3225,7 @@ async function applyReviewedProjectDraft(item) {
 
 async function saveReviewedProjectDifference(item) {
   const mutation = state.projectMutation;
-  const current = await fetchProjectStore();
+  const current = await fetchProjectStore({ids:[item.path[1].id]});
   const next = applyDraftDifference(current, item);
   if (mutation !== state.projectMutation) throw new Error('Projects changed during review. Refresh differences and try again.');
   const id = item.path[1].id;
@@ -3239,7 +3254,8 @@ async function saveReviewedProjectDifference(item) {
 
 function showRecoveredProjectDrafts() {
   return showDraftReviews({ container: state.panel?.querySelector('.psvstudio-sidebar'), outbox: videoDraftOutbox, key: draftTabKey('video'),
-    differences: async draft => draftDifferences({ projects: draft.projects }, await fetchProjectStore(), { projects: draft.base }),
+    differences: async draft => draftDifferences({ projects: draft.projects },
+      await fetchProjectStore({ids:[...draft.projects, ...draft.base].map(project => project.id)}), { projects: draft.base }),
     apply: applyReviewedProjectDraft });
 }
 
@@ -3249,6 +3265,7 @@ async function loadProjects() {
     if (archive?.sessions) state.directorSessions = archive.sessions;
   } catch (_) { /* The existing local archive remains available. */ }
   const data = await fetchProjectStore({page: true});
+  rememberSummaries(state.projectSummaries, data);
   state.projectPageCursor = data.nextCursor || null;
   state.projectHasMore = Boolean(data.hasMore);
   state.projects = Array.isArray(data.projects) ? data.projects : [];
@@ -3269,8 +3286,8 @@ async function loadProjects() {
   await showRecoveredProjectDrafts();
   if (draft?.version === 1 && Array.isArray(draft.base) && Array.isArray(draft.projects)) {
     const conflicts = [];
-    const remote = await fetchProjectStore();
-    state.projectBase = clone(remote.projects);
+    const remote = await fetchProjectStore({ids:[...state.projects, ...draft.projects, ...draft.base].map(project => project.id)});
+    state.projectBase = storageSnapshot(remote.projects);
     state.projectRevision = Number(remote.revision || 0);
     const merged = mergeProjectVersions(draft.base, draft.projects, remote.projects, conflicts);
     applyProjectMerge(merged);
@@ -3309,6 +3326,7 @@ async function loadOlderProjects() {
   renderProjectList();
   try {
     const data = await fetchProjectStore({page: true, cursor: state.projectPageCursor});
+    rememberSummaries(state.projectSummaries, data, true);
     for (const project of data.projects) {
       if (state.projects.some(item => item.id === project.id) || state.projectBase.some(item => item.id === project.id)) continue;
       state.projects.push(project);
@@ -3322,6 +3340,7 @@ async function loadOlderProjects() {
 }
 
 function createProjectRecord() {
+  projectSelection++;
   closeShotEditor({ force: true });
   const now = Date.now();
   const document = clone(state.config.default_document);
@@ -3347,17 +3366,46 @@ function newProject() {
   const project = createProjectRecord();
   closeVideoDrawer();
   markProjectChanged({ render: true });
+  void persistProjects();
   setStatus("New video project created.", "ready");
   return project;
 }
 
-function selectProject(projectId) {
+let projectSelection = 0;
+const loadProjectDetail = detailLoader(async id => {
+  const response = await api.fetchApi(`${PROJECTS_ENDPOINT}?project_id=${encodeURIComponent(id)}`);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "Video project could not be opened.");
+  requireHistoryIndex(data, state.panel?.querySelector(".psvstudio-sidebar"), PROJECTS_ENDPOINT, loadProjects);
+  validateStoreResponse(data, "projects");
+  const project = data.projects.find(item => item.id === id);
+  if (!project) throw new Error("Video project could not be found.");
+  // A save already in flight owns its baseline until it is acknowledged.
+  let saving;
+  do { saving = state.projectSaveChain; await saving.catch(() => {}); } while (saving !== state.projectSaveChain);
+  if (!state.projectSummaries.has(id)) return null;
+  if (state.projects.some(item => item.id === id)) return project;
+  if (data.revision < state.projectRevision) throw new Error("History changed while opening this project. Select it again.");
+  state.projects.push(project);
+  state.projectBase.push(storageSnapshot(project));
+  return project;
+});
+
+async function selectProject(projectId, trigger) {
+  const selection = ++projectSelection;
+  if (!state.projects.some(item => item.id === projectId)) {
+    trigger?.setAttribute("aria-busy", "true");
+    setStatus("Opening video project…", "working");
+    try { if (!await loadProjectDetail(projectId)) return; }
+    catch (error) { if (selection === projectSelection) setStatus(error.message, "warning"); return; }
+    finally { trigger?.removeAttribute("aria-busy"); }
+    if (selection !== projectSelection) return;
+    setStatus("Project opened.", "ready");
+  }
   closeShotEditor({ force: true });
   state.activeProjectId = projectId;
   state.selectedShotId = activeProject()?.document?.shots?.[0]?.id || null;
   closeVideoDrawer();
-  state.projectMutation += 1;
-  persistProjects();
   renderAll();
   postVideoStudioPresence();
 }
@@ -3368,19 +3416,30 @@ function projectPendingGenerationCount(project) {
   )).length;
 }
 
-function deleteProject(projectId) {
+async function deleteProject(projectId) {
   videoChoices.invalidate(projectId);
-  const index = state.projects.findIndex(project => project.id === projectId);
-  if (index < 0) return;
-  const project = state.projects[index];
+  let project = state.projects.find(item => item.id === projectId);
+  if (!project) {
+    try { project = await loadProjectDetail(projectId); }
+    catch (error) { setStatus(error.message, "warning"); return; }
+  }
+  if (!project) return;
   const pendingCount = projectPendingGenerationCount(project);
   if (pendingCount || projectHasPendingDirectorJob(projectId) || (state.directorBusy && projectId === state.activeProjectId)) return;
   const view = state.panel?.ownerDocument.defaultView;
   if (!view?.confirm(`Delete the video session "${project.name || "Untitled video"}"? This cannot be undone.`)) return;
 
   const wasActive = projectId === state.activeProjectId;
+  if (wasActive && state.projects.length === 1) {
+    const next = [...state.projectSummaries.keys()].find(id => id !== projectId);
+    if (next) {
+      try { await loadProjectDetail(next); } catch (error) { setStatus(error.message, "warning"); return; }
+      if (state.activeProjectId !== projectId) return;
+    }
+  }
   if (wasActive) closeShotEditor({ force: true });
-  state.projects.splice(index, 1);
+  state.projectSummaries.delete(projectId);
+  state.projects = state.projects.filter(item => item.id !== projectId);
   delete directorSessions()[projectId];
   delete directorSessions()[`${projectId}:project`];
   persistDirectorSessions();
@@ -3411,6 +3470,7 @@ function duplicateProject() {
   state.activeProjectId = copy.id;
   state.selectedShotId = copy.document.shots[0]?.id || null;
   markProjectChanged({ render: true });
+  void persistProjects();
 }
 
 function resetProjectReference(project, reference) {
@@ -3481,6 +3541,7 @@ function resetProject() {
   delete directorSessions()[`${project.id}:project`];
   persistDirectorSessions();
   markProjectChanged({ render: true });
+  void persistProjects();
   setStatus(`Project reset. Kept ${referenceCount} reference media item${referenceCount === 1 ? "" : "s"}.`, "ready");
 }
 
@@ -4071,6 +4132,11 @@ function generationByPromptId(promptId) {
   return null;
 }
 
+function checkpointVideoGeneration(project, generation) {
+  const { generations, ...owner } = project;
+  return videoSubmissionJournal.checkpoint(owner, generation, state.projectBase.some(saved => saved.id === owner.id));
+}
+
 function updateGeneration(promptId, changes) {
   const record = generationByPromptId(promptId);
   if (!record) return;
@@ -4079,7 +4145,11 @@ function updateGeneration(promptId, changes) {
   }
   Object.assign(record.generation, changes, { updated_at: Date.now() });
   record.project.updated_at = Date.now();
-  markProjectChanged({ project: record.project });
+  markProjectChanged({ project: record.project, documentChanged: false });
+  if (["complete", "error", "cancelled"].includes(changes.status)) {
+    void checkpointVideoGeneration(record.project, record.generation).catch(error => setStatus(error.message, "warning"));
+    void persistProjects({ generationOnly: true });
+  }
   if (record.project.id === state.activeProjectId) renderGenerations();
 }
 
@@ -4385,6 +4455,7 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
   try {
   const generationId = existingGeneration?.id || makeId("generation");
   const submissionId = choiceContinuation ? makeId("submission") : generationId;
+  restoreSubgraphWidgetValues(snapshot);
   if (!choiceContinuation && existingGeneration?.preparation_kind !== "replay") {
     if (workflowReferenceController?.uploading(project.id)) throw new Error("Wait for workflow image uploads to finish.");
     // Base submissions capture before compilation yields. Continuations retain
@@ -4431,9 +4502,7 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
   await submission.ready;
   if (existingGeneration?.status === "cancelled") return;
   if (existingGeneration) {
-    const { generations: history, ...owner } = project;
-    await videoSubmissionJournal.checkpoint(owner, existingGeneration,
-      state.projectBase.some(saved => saved.id === owner.id));
+    await checkpointVideoGeneration(project, existingGeneration);
   } else {
     await backgroundTask(writeProjectDraft);
     if (!(await videoDraftPending)) throw new Error(state.projectDraftError);
@@ -4457,6 +4526,11 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
     try { queued = await api.queuePrompt(-1, queuedSnapshot); }
     catch (error) { videoChoices.abort(preparedChoice); throw error; }
     if (!queued?.prompt_id) videoChoices.abort(preparedChoice);
+    if (queued?.prompt_id) {
+      const id = String(queued.prompt_id);
+      state.generationProgress.set(id, { ...state.generationProgress.get(id),
+        samplerStep: planSamplerStep(queuedSnapshot.output, preparedChoice.resultIds) });
+    }
     if (queued?.prompt_id) videoChoices.bind(preparedChoice, queued.prompt_id, async continuation => {
       const owner = state.projects.find(item => item.id === project.id);
       const current = owner?.generations.find(item => item.id === generationId);
@@ -4475,9 +4549,10 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
     });
     if (queued?.prompt_id && existingGeneration?.status !== "cancelled" && existingGeneration) {
       Object.assign(existingGeneration, { prompt_id: String(queued.prompt_id), status: "queued", updated_at: Date.now() });
+      void checkpointVideoGeneration(project, existingGeneration).catch(error => setStatus(error.message, "warning"));
       markProjectChanged({ project });
       // ComfyUI has accepted this job. A save failure must not stop tracking it.
-      void persistProjects({ immediate: true }).catch(() => {});
+      void persistProjects({ immediate: true, generationOnly: true }).catch(() => {});
     }
   } finally {
     if (handoffToken) {
@@ -4535,17 +4610,17 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
     updated_at: Date.now(),
   });
   if (!existingGeneration) project.generations.unshift(generation);
-  if (choiceContinuation) rememberGenerationView(project, {id: generationId, part: "full"});
+  if (choiceContinuation) state.generationViews.set(project.id, {id: generationId, part: "full"});
   const pendingGenerationProgress = state.pendingGenerationProgress ||= new Map();
   const earlyProgress = pendingGenerationProgress.get(String(promptId));
   // The prompt ID is attached before the acceptance save and GPU handoff finish.
   // Events in those awaits update the tracked map rather than the early buffer.
   const trackedProgress = state.generationProgress.get(String(promptId));
   pendingGenerationProgress.delete(String(promptId));
-  if (earlyProgress || trackedProgress) Object.assign(generation, { status: "generating", updated_at: Date.now() });
-  state.generationProgress.set(String(promptId), { phase: "queued", ...(earlyProgress || {}), ...(trackedProgress || {}) });
+  if (earlyProgress?.phase || trackedProgress?.phase) Object.assign(generation, { status: "generating", updated_at: Date.now() });
+  state.generationProgress.set(String(promptId), { phase: "queued", ...earlyProgress, ...trackedProgress });
   markProjectChanged({ render: true });
-  void persistProjects().catch(() => {});
+  void persistProjects({ generationOnly: true }).catch(() => {});
   touchGeneration(promptId);
   const reportedFailure = state.generationFailures.get(String(promptId));
   if (reportedFailure) {
@@ -4558,6 +4633,7 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
 }
 
 async function generateProject() {
+  saveVideoPreferences();
   videoChoices.invalidate(activeProject()?.id);
   if (workflowReferenceController?.uploading(activeProject()?.id)) return setStatus("Wait for workflow image uploads to finish.", "warning");
   if (!state.apiConnected) {
@@ -4605,10 +4681,7 @@ async function generateProject() {
     if (!response.ok) throw new Error(data.error || "The video document is invalid.");
     Object.assign(operation, { status: "compiling", updated_at: Date.now() });
     markProjectChanged({ project, render: true });
-    if (JSON.stringify(project.document) === JSON.stringify(operation.document)) {
-      project.document = data.document;
-      project.brief = project.document.main_description || "";
-    }
+    applyCompiledProjectDocument(project, operation.document, data.document);
     const snapshot = clone(workflow.snapshot);
     const director = snapshot.output?.[workflow.director_node_id];
     if (!director) throw new Error("The selected workflow no longer contains its Director node.");
@@ -4626,7 +4699,7 @@ async function generateProject() {
       updated_at: Date.now(),
     });
     markProjectChanged({ project, render: true });
-    await persistProjects();
+    await persistProjects({ generationOnly: true });
   } finally {
     state.generationControllers.delete(operation.id);
     generate.disabled = false;
@@ -4685,7 +4758,7 @@ async function replayGeneration(generation) {
       updated_at: Date.now(),
     });
     markProjectChanged({ project, render: true });
-    await persistProjects();
+    await persistProjects({ generationOnly: true });
   } finally {
     state.generationControllers.delete(operation.id);
   }
@@ -4883,7 +4956,7 @@ async function generateStructuredExtension(project) {
       error: cancelled ? "Cancelled." : (error.message || String(error)), updated_at: Date.now(),
     });
     markProjectChanged({ project, render: true });
-    await persistProjects();
+    await persistProjects({ generationOnly: true });
   } finally {
     state.generationControllers.delete(operation.id);
     generate.disabled = false;
@@ -4970,7 +5043,7 @@ async function queueContinuation(project, parent, brief, durationSeconds, dialog
       updated_at: Date.now(),
     });
     markProjectChanged({ project, render: true });
-    await persistProjects();
+    await persistProjects({ generationOnly: true });
     if (!cancelled) throw error;
   } finally {
     state.generationControllers.delete(operation.id);
@@ -5102,7 +5175,7 @@ async function regenerateExtension(project, generation, request, dialog, submit)
       updated_at: Date.now(),
     });
     markProjectChanged({ project, render: true });
-    await persistProjects();
+    await persistProjects({ generationOnly: true });
     if (!cancelled) throw error;
   } finally {
     state.generationControllers.delete(operation.id);
@@ -5347,25 +5420,33 @@ function showContinueVideo(generation) {
 function renderProjectList() {
   const list = state.panel?.querySelector("#psvstudio-project-list");
   if (!list) return;
-  list.replaceChildren();
-  if (!state.projects.length) {
-    list.append(el("div", "psvstudio-empty", "No video projects yet."));
+  const projects = sidebarRecords(state.projectSummaries, state.projects);
+  if (!projects.length) {
+    list.replaceChildren(el("div", "psvstudio-empty", "No video projects yet."));
     return;
   }
-  for (const project of [...state.projects].sort((left, right) => Number(right.updated_at) - Number(left.updated_at))) {
-    const pendingCount = projectPendingGenerationCount(project);
-    const row = el("div", "psvstudio-project-row");
+  list.querySelector(".psvstudio-empty")?.remove();
+  const rows = new Map([...list.querySelectorAll(".psvstudio-project-row")].map(row => [row.dataset.projectId, row]));
+  let cursor = list.firstElementChild;
+  for (const project of projects.sort((left, right) => Number(right.updated_at) - Number(left.updated_at))) {
+    const pendingCount = project.generations ? projectPendingGenerationCount(project) : project.pending_count;
+    const row = rows.get(project.id) || el("div", "psvstudio-project-row");
+    rows.delete(project.id);
+    row.dataset.projectId = project.id;
     row.dataset.active = project.id === state.activeProjectId ? "true" : "false";
-    const control = el("button", "psvstudio-project");
+    const control = row.firstElementChild || el("button", "psvstudio-project");
     control.type = "button";
     control.setAttribute("aria-current", project.id === state.activeProjectId ? "true" : "false");
     const projectKind = isStructuredExtensionProject(project) ? "Extension · " : "";
-    control.append(
-      el("strong", "", project.name || "Untitled video"),
-      el("small", "", `${projectKind}${project.document?.shots?.length || 0} shot${project.document?.shots?.length === 1 ? "" : "s"} · ${project.generations?.length || 0} render${project.generations?.length === 1 ? "" : "s"}`),
-    );
-    control.addEventListener("click", () => selectProject(project.id));
-    const remove = el("button", "psvstudio-project-delete", "Delete");
+    const renders = project.generations?.length ?? project.generation_count ?? 0;
+    const shots = project.document?.shots?.length ?? project.shot_count;
+    if (!control.firstElementChild) {
+      control.append(el("strong"), el("small"));
+      control.addEventListener("click", () => selectProject(row.dataset.projectId, control));
+    }
+    control.firstElementChild.textContent = project.name || "Untitled video";
+    control.lastElementChild.textContent = `${projectKind}${shots == null ? "" : `${shots} shot${shots === 1 ? "" : "s"} · `}${renders} render${renders === 1 ? "" : "s"}`;
+    const remove = row.children[1] || el("button", "psvstudio-project-delete", "Delete");
     remove.type = "button";
     const directorPending = projectHasPendingDirectorJob(project.id);
     remove.disabled = pendingCount > 0 || directorPending || (state.directorBusy && project.id === state.activeProjectId);
@@ -5375,12 +5456,18 @@ function renderProjectList() {
         ? "Wait for Video Director to finish before deleting this session."
         : `Delete video session ${project.name || "Untitled video"}`;
     remove.setAttribute("aria-label", remove.title);
-    remove.addEventListener("click", () => deleteProject(project.id));
-    row.append(control, remove);
-    list.append(row);
+    if (!remove.parentNode) {
+      remove.addEventListener("click", () => deleteProject(row.dataset.projectId));
+      row.append(control, remove);
+    }
+    if (row !== cursor) list.insertBefore(row, cursor);
+    cursor = row.nextElementSibling;
   }
+  for (const obsolete of rows.values()) obsolete.remove();
+  list.querySelector("[data-older-projects]")?.remove();
   if (state.projectHasMore) {
     const older = button(state.projectPageLoading ? "Loading…" : "Load older projects", loadOlderProjects);
+    older.dataset.olderProjects = "true";
     older.disabled = Boolean(state.projectPageLoading);
     list.append(older);
   }
@@ -5451,12 +5538,15 @@ const GENERATION_PENDING_LABELS = {
 
 function generationId(generation) { return String(generation?.id || generation?.prompt_id || ""); }
 
-function rememberGenerationView(project, view) {
-  state.generationViews.set(project.id, view);
+function saveVideoPreferences() {
   try {
+    commitImageOutputSettings();
+    const project = activeProject();
+    const view = state.generationViews.get(project?.id);
+    if (!view) return;
     const entries = Object.entries(storedObject(GENERATION_VIEW_KEY)).filter(([id]) => id !== project.id).slice(-199);
     writeJsonSetting(GENERATION_VIEW_KEY, Object.fromEntries([...entries, [project.id, view]]));
-  } catch { /* Selection remains usable when browser storage is unavailable. */ }
+  } catch (error) { setStatus(error.message, "warning"); }
 }
 
 function generationView(project) {
@@ -5467,9 +5557,7 @@ function generationView(project) {
     || generations.find(item => item.status === "complete" && item.outputs?.length) || generations[0] || null;
   const part = saved?.id === generationId(generation) && saved?.part === "segment" && generation?.segment_outputs?.length
     ? "segment" : "full";
-  if (generation && (saved?.id !== generationId(generation) || saved?.part !== part)) {
-    rememberGenerationView(project, {id: generationId(generation), part});
-  } else if (generation) state.generationViews.set(project.id, {id: generationId(generation), part});
+  if (generation) state.generationViews.set(project.id, {id: generationId(generation), part});
   return {generation, part};
 }
 
@@ -5477,7 +5565,7 @@ function selectGeneration(project, generation, part = "full") {
   if (activeProject()?.id !== project.id) return;
   const previous = generationView(project);
   if (generationId(previous.generation) !== generationId(generation) || previous.part !== part) state.timelinePosition = 0;
-  rememberGenerationView(project, {id: generationId(generation), part});
+  state.generationViews.set(project.id, {id: generationId(generation), part});
   renderPreview();
   renderGenerations();
 }
@@ -7536,6 +7624,7 @@ function saveShotEditor({ askDirector = false } = {}) {
   state.selectedShotId = draft.id;
   closeShotEditor({ force: true });
   markProjectChanged({ render: true });
+  void persistProjects();
   setStatus(`Shot ${index + 1} saved with ${draft.steps.length} chronological step${draft.steps.length === 1 ? "" : "s"}.`, "ready");
   if (askDirector) openDirector("shot");
 }
@@ -7552,6 +7641,7 @@ function removeShotFromEditor() {
   project.document.shots[0].start = 0;
   state.selectedShotId = project.document.shots[Math.max(0, index - 1)]?.id || project.document.shots[0]?.id;
   markProjectChanged({ render: true });
+  void persistProjects();
 }
 
 function renderShotEditorDialog() {
@@ -7981,6 +8071,7 @@ const paintVideoProgress = coalesceFrame(() => {
       ? Math.max(2, Math.min(100, progress.value / progress.max * 100)) : 12;
     const value = `${percent}%`;
     if (fill.style.getPropertyValue('--progress') !== value) fill.style.setProperty('--progress', value);
+    updateSamplerBar(fill.parentElement, samplerStepTotal(progress.samplerStep));
     const detail = card.querySelector('[data-progress-detail]');
     const text = videoProgressDetail(generation, progress);
     if (detail && detail.textContent !== text) detail.textContent = text;
@@ -8066,6 +8157,7 @@ function renderGenerations() {
       fill.style.setProperty("--progress", `${percent}%`);
       bar.append(fill);
       body.append(bar);
+      updateSamplerBar(bar, samplerStepTotal(progress.samplerStep));
       const detail = el('small', 'psvstudio-help', videoProgressDetail(generation, progress));
       detail.dataset.progressDetail = '';
       detail.hidden = !detail.textContent;
@@ -8202,6 +8294,7 @@ function showEditableProjectPrompt(project, { prompt = "", settingsPrompt = "", 
     const diverged = !settingsPrompt || value !== settingsPrompt.trim();
     project.document.prompt_override = diverged ? value : "";
     markProjectChanged();
+    void persistProjects();
     renderHeader();
     setStatus(
       diverged
@@ -8398,6 +8491,7 @@ function buildPanel() {
         <input id="psvstudio-project-title" class="psvstudio-title-field" aria-label="Project name" placeholder="${PLACEHOLDERS.projectTitle}" />
         <span class="psvstudio-topbar-spacer"></span>
         <div class="psvstudio-project-tools" role="region" aria-label="Project tools">
+        <button id="psvstudio-save-project" class="psvstudio-button" type="button">Save project</button>
         <span id="psvstudio-save-state" class="psvstudio-save-state">Saved</span>
         <div class="psvstudio-workflow-choice">
           <select id="psvstudio-workflow" class="psvstudio-workflow-select" aria-label="Video workflow"></select>
@@ -8508,13 +8602,17 @@ function buildPanel() {
       <div id="psvstudio-inspector-content" class="psvstudio-inspector-content"></div>
     </aside>`;
 
+  panel.querySelector("#psvstudio-save-project").addEventListener("click", () => {
+    saveVideoPreferences();
+    void persistProjects();
+  });
   panel.querySelector("#psvstudio-new-project").addEventListener("click", newProject);
   panel.querySelector("#psvstudio-history-storage").addEventListener("click", () => openHistoryStorage({
     ownerDocument: panel.ownerDocument, endpoint: `${PROJECTS_ENDPOINT}/storage`,
     fetchApi: (...args) => api.fetchApi(...args),
     beforeOpen: async () => {
       if (state.directorBusy || state.projects.some(project => projectHasPendingDirectorJob(project.id))) throw new Error("Finish or stop Director work before recovering history.");
-      await persistProjects({ immediate: true });
+      await state.projectSaveChain;
     },
     onRestored: async () => { await loadProjects(); renderAll(); },
   }).catch(error => setStatus(error.message, "error")));
@@ -8644,7 +8742,7 @@ function buildPanel() {
 
 let videoGenerationProgressController = null;
 function setupProgressEvents() {
-  videoGenerationProgressController ||= createVideoGenerationProgressController({ state, markGenerationExecuting,
+  videoGenerationProgressController ||= createVideoGenerationProgressController({ state, markGenerationExecuting, generationByPromptId,
     renderGenerations, renderGenerationProgress, failGeneration, executionFailureMessage, setApiConnected,
     renderSystemStatusSummary, freezeDisconnectedControls, isVideoStudioControl, isDisconnectedAllowedControl });
   videoGenerationProgressController.mount(api);
@@ -8660,12 +8758,13 @@ function setStandaloneVisibility(visible) {
     }
     state.panel.hidden = !state.standaloneVisible;
   }
-  postVideoStudioPresence();
 }
 
 const videoPopupController = createFeatureController({
   mount(popup, scope) {
     const ownerDocument = popup.document;
+    // Open studios can receive LAN handoffs even when Image mode is selected.
+    scope.own(studioPollingScope().add(postVideoStudioPresence, {interval: 4500, hiddenInterval: 4500}));
     const onPageHide = () => {
       if (state.popup !== popup) return;
       state.timelineTransport?.dispose(); state.shotTransport?.dispose();
@@ -8680,12 +8779,13 @@ const videoPopupController = createFeatureController({
       videoPopupController.dispose();
       installMediaDrop(document);
       postVideoStudioPresence();
-      persistProjects();
     };
     // Only committed navigation ends attachment, never cancelled beforeunload.
     popup.addEventListener("pagehide", onPageHide, { once: true });
     scope.own(() => popup.removeEventListener("pagehide", onPageHide));
-    scope.interval(() => { if (state.popup === popup && popup.closed) onPageHide(); }, 250);
+    if (popup !== window.parent) {
+      scope.interval(() => { if (state.popup === popup && popup.closed) onPageHide(); }, 1000);
+    }
   },
 });
 
@@ -8707,7 +8807,6 @@ async function attachStandalone(popup, { unified = false } = {}) {
   installMediaDrop(popup.document);
   installTransientUiDismissal(popup.document);
   // Adopt the current editor and media nodes without resetting focus/playback.
-  postVideoStudioPresence();
   videoPopupController.mount(popup);
   return true;
 }
@@ -8726,7 +8825,8 @@ function setupStandaloneBridge() {
   channel.addEventListener("message", async event => {
     const data = event.data;
     if (data?.type === "studio-probe") {
-      postVideoStudioPresence();
+      // A local probe needs only a local reply. The heartbeat handles server relays.
+      channel.postMessage({ type: "studio-presence", ...videoStudioStatus() });
       return;
     }
     if (data?.type !== "handoff-image" || data.targetInstanceId !== STUDIO_INSTANCE_ID || !data.requestId) return;
@@ -8739,8 +8839,6 @@ function setupStandaloneBridge() {
       channel.postMessage({ type: "handoff-result", requestId: data.requestId, ok: false, error: message });
     }
   });
-  state.bridgePresenceTimer?.();
-  state.bridgePresenceTimer = studioPollingScope().add(postVideoStudioPresence,{interval:2500,hiddenInterval:2500});
 }
 
 function resumeGenerationPolling() {
@@ -8774,7 +8872,7 @@ async function recoverVideoSubmission(project, operation) {
         : { status: "error", error: interruptedSubmissionMessage, updated_at: Date.now() });
       markProjectChanged({ project, render: true });
       if (promptId) pollGeneration(promptId);
-      await persistProjects({ immediate: true }).catch(() => {});
+      await persistProjects({ immediate: true, generationOnly: true }).catch(() => {});
       return;
     }
   } finally {
@@ -8808,7 +8906,7 @@ function resumeVideoPreparations() {
           updated_at: Date.now(),
         });
         markProjectChanged({ project, render: project.id === state.activeProjectId });
-        persistProjects();
+        persistProjects({ generationOnly: true });
         continue;
       }
       if (state.generationControllers.has(operation.id)) continue;
@@ -8902,10 +9000,7 @@ function resumeVideoPreparations() {
           const data = await response.json().catch(() => ({}));
           if (!response.ok) throw new Error(data.error || "The video document is invalid.");
           Object.assign(operation, { status: "compiling", updated_at: Date.now() });
-          if (JSON.stringify(project.document) === JSON.stringify(operation.document)) {
-            project.document = data.document;
-            project.brief = project.document.main_description || "";
-          }
+          applyCompiledProjectDocument(project, operation.document, data.document);
           const snapshot = clone(workflow.snapshot);
           const director = snapshot.output?.[workflow.director_node_id];
           if (!director) throw new Error("The selected workflow no longer contains its Director node.");
@@ -8923,7 +9018,7 @@ function resumeVideoPreparations() {
             updated_at: Date.now(),
           });
           markProjectChanged({ project, render: project.id === state.activeProjectId });
-          await persistProjects();
+          await persistProjects({ generationOnly: true });
         } finally {
           state.generationControllers.delete(operation.id);
         }

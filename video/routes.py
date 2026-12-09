@@ -514,8 +514,7 @@ async def promptstudio_video_audio_probe(request):
 
 async def promptstudio_video_projects_get(request):
     try:
-        async with PROJECT_LOCK:
-            data, status = await asyncio.to_thread(read_project_query, PROJECT_STORE_PATH, PROJECT_STORE_DIR, request.query)
+        data, status = await asyncio.to_thread(read_project_query, PROJECT_STORE_PATH, PROJECT_STORE_DIR, request.query)
         if _HISTORY_STORAGE_STARTED:
             shared_transactional_store().schedule_maintenance(PROJECT_STORE_DIR, "projectFiles", "project")
         if status == 204:

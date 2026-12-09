@@ -1,7 +1,8 @@
 import { createFeatureController } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/feature-controller.js";
+import { planSamplerStep, recordSamplerEvent, samplerStepTotal } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/sampler-progress.js";
 
 /** Application-owned progress projection; all project jobs retain their IDs. */
-export function createVideoGenerationProgressController({ state, markGenerationExecuting,
+export function createVideoGenerationProgressController({ state, markGenerationExecuting, generationByPromptId,
   renderGenerations, failGeneration, executionFailureMessage, setApiConnected,
   renderGenerationProgress = () => renderGenerations(),
   renderSystemStatusSummary, freezeDisconnectedControls, isVideoStudioControl,
@@ -11,8 +12,13 @@ export function createVideoGenerationProgressController({ state, markGenerationE
       const promptId = event => String(
         event?.detail?.prompt_id || event?.detail?.promptId || state.activeGenerationPromptId || "",
       );
-      const updateProgress = (id, changes) => {
+      const updateProgress = (id, changes, event) => {
         const current = state.generationProgress.get(id) || {};
+        if (!Object.hasOwn(current, "samplerStep")) {
+          const generation = generationByPromptId?.(id)?.generation;
+          current.samplerStep = planSamplerStep(generation?.workflow_snapshot?.output, generation?.result_node_ids);
+        }
+        recordSamplerEvent(current.samplerStep, event);
         state.generationProgress.set(id, { ...current, ...changes });
       };
       const savedProgress = id => state.generationProgress.get(id) || state.pendingGenerationProgress?.get(id) || {};
@@ -57,7 +63,7 @@ export function createVideoGenerationProgressController({ state, markGenerationE
           renderGenerationProgress(id);
           return;
         }
-        updateProgress(id, changes);
+        updateProgress(id, changes, event);
         renderGenerationProgress(id);
       });
       for (const eventName of ["execution_error", "execution_interrupted"]) {
@@ -70,7 +76,9 @@ export function createVideoGenerationProgressController({ state, markGenerationE
         const id = promptId(event);
         const tracked = markGenerationExecuting(id);
         const current = savedProgress(id);
-        const samplerComplete = Number.isFinite(current.value) && current.max > 0 && current.value >= current.max;
+        const total = samplerStepTotal(current.samplerStep);
+        const samplerComplete = total ? total.max > 0 && total.value >= total.max
+          : Number.isFinite(current.value) && current.max > 0 && current.value >= current.max;
         const detail = event?.detail;
         const node = detail && typeof detail === "object" && Object.hasOwn(detail, "node") ? detail.node : detail;
         const changes = { phase: node == null || samplerComplete ? "finalizing" : "generating" };
@@ -78,7 +86,7 @@ export function createVideoGenerationProgressController({ state, markGenerationE
           rememberEarlyProgress(id, changes);
           return;
         }
-        updateProgress(id, changes);
+        updateProgress(id, changes, event);
         renderGenerationProgress(id);
       });
       scope.listen(api, "progress_state", event => {
@@ -89,13 +97,19 @@ export function createVideoGenerationProgressController({ state, markGenerationE
           ? {}
           : { phase: progress ? "generating" : current.phase || "generating", ...(progress || {}) };
         if (!markGenerationExecuting(id)) return rememberEarlyProgress(id, changes);
-        if (current.phase !== "finalizing") updateProgress(id, changes);
+        if (current.phase !== "finalizing") updateProgress(id, changes, event);
         renderGenerationProgress(id);
       });
       scope.listen(api, "execution_success", event => {
         const id = promptId(event);
         if (!markGenerationExecuting(id)) return;
-        updateProgress(id, { phase: "finalizing" });
+        updateProgress(id, { phase: "finalizing" }, event);
+        renderGenerationProgress(id);
+      });
+      scope.listen(api, "execution_cached", event => {
+        const id = promptId(event);
+        if (!markGenerationExecuting(id)) return;
+        updateProgress(id, {}, event);
         renderGenerationProgress(id);
       });
       scope.listen(api, "reconnecting", () => setApiConnected(false));

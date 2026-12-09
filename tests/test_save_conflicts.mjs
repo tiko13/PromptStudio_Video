@@ -3,13 +3,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
-import {createDraftScheduler} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/chat/draft-outbox.js";
 import {tagSubmission} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/generation/recovery.js";
+import {planSamplerStep} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/generation/sampler-progress.js";
+import {restoreSubgraphWidgetValues} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/generation/workflow-adapter.js";
 import {archiveDraft} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/chat/draft-review.js";
 import {applyImageOutputSettings} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/settings/image-output.js";
 import {backgroundTask, createSubmissionOrder} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/core/scheduling.js";
 import {backgroundData} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/core/background-data.js";
 import {storageSnapshot, projectChanges} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/core/storage-snapshot.js";
+import {rememberSummaries} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/chat/sidebar-records.js";
 import {createSubmissionJournal} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/generation/submission-journal.js";
 import {createChoiceController, hasChoices} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/generation/intermediate-choice.js";
 
@@ -33,7 +35,7 @@ function storage() {
 function harness(server, shared = {}) {
   const state = { projects: copy(server.projects), projectBase: copy(server.projects), activeProjectId: server.projects[0]?.id,
     projectRevision: server.revision, projectMutation: 0, projectSavedMutation: 0, projectSaveChain: Promise.resolve(),
-    projectSaveTimer: null, projectConflicts: [], projectDraftKey: "", panel: null };
+    projectSaveTimer: null, projectConflicts: [], projectDraftKey: "", projectSummaries:new Map(), panel: null };
   const localStorage = shared.localStorage || storage();
   const sessionStorage = shared.sessionStorage || storage();
   const outboxRecords = shared.outboxRecords || new Map();
@@ -52,11 +54,10 @@ function harness(server, shared = {}) {
     hasChoices, videoChoices:createChoiceController({fetchApi:async()=>{throw Error("Unexpected choice request in ordinary queue test");}}),
     videoDraftOutbox, videoDraftPending:Promise.resolve(true), videoDraftWrite:0,
     videoSubmissionJournal:createSubmissionJournal('video','generations',{outbox:videoDraftOutbox,prefix:'submission:'}),
-    backgroundTask, backgroundData, storageSnapshot, projectChanges, reserveVideoSubmission:createSubmissionOrder(),
+    backgroundTask, backgroundData, storageSnapshot, projectChanges, rememberSummaries, reserveVideoSubmission:createSubmissionOrder(),
     draftTabKey:product=>product, showDraftStorageFailure() {}, clearDraftStorageFailure() {},
-    projectDraftScheduler: createDraftScheduler(() => {}),
     captureRuntimeProvenance:async()=>({version:1}),
-    tagSubmission, applyImageOutputSettings,
+    tagSubmission, planSamplerStep, applyImageOutputSettings, restoreSubgraphWidgetValues,
     markProjectChanged() { state.projectMutation++; },
     directorSettings:()=>({keep_models_loaded:true}),
     workflowReferenceController:null,
@@ -78,7 +79,7 @@ function harness(server, shared = {}) {
       return response(200, { revision: server.revision });
     } },
   });
-  const names = ["mergeProjectVersions", "projectDraftKey", "writeProjectDraft", "applyProjectMerge", "showProjectSaveFailure", "fetchProjectStore", "persistProjects", "loadProjects"];
+  const names = ["mergeProjectVersions", "projectDraftKey", "writeProjectDraft", "applyProjectMerge", "showProjectSaveFailure", "fetchProjectStore", "persistProjects", "loadProjects", "checkpointVideoGeneration"];
   vm.runInContext(names.map(functionSource).join("\n"), context);
   return { state, context, calls, localStorage, sessionStorage, outboxRecords,
     merge: context.mergeProjectVersions, save: options => context.persistProjects(options),
@@ -92,6 +93,7 @@ test("clients editing different projects reconcile 409 without losing either edi
   const server = { revision: 1, projects: [project("a"), project("b")] };
   const a = harness(server), b = harness(server);
   a.edit(projects => { projects[0].document.shots[0].action = "from a"; });
+  b.state.activeProjectId = "b";
   b.edit(projects => { projects[1].document.shots[0].action = "from b"; });
   await a.save({ immediate: true });
   assert.equal((await b.save({ immediate: true })).ok, true);
@@ -128,15 +130,38 @@ test("network recovery retries only persistence; lost success acknowledgement re
   assert.equal(client.localStorage.getItem(client.state.projectDraftKey), null);
 });
 
-test("edits made during a request survive and are saved by the chained followup", async () => {
+test("edits made during a request remain local until submitted again", async () => {
   const server = { revision: 1, projects: [project("a")] };
   const client = harness(server);
   client.edit(projects => { projects[0].name = "first"; });
   client.onPut(() => client.edit(projects => { projects[0].name = "second"; }));
   await client.save({ immediate: true });
   await client.state.projectSaveChain;
+  assert.equal(server.projects[0].name, "first");
+  assert.equal(client.state.projects[0].name, "second");
+  await client.save();
   assert.equal(server.projects[0].name, "second");
   assert.equal(client.state.projectSavedMutation, client.state.projectMutation);
+});
+
+test("saving a generation preserves later edits until the project is submitted", async () => {
+  const server = { revision: 1, projects: [project("a")] };
+  const client = harness(server);
+  const source = copy(client.state.projects[0].document);
+  const compiled = { ...source, main_description: "Compiled prompt" };
+  client.edit(([active]) => {
+    active.name = "Unsubmitted title";
+    active.document.shots[0].action = "Unsubmitted shot";
+    active.generations.push({ id: "g", status: "complete" });
+  });
+  await client.save({ generationOnly: true, compiled: { id: "a", source, document: compiled } });
+  assert.equal(server.projects[0].name, "a");
+  assert.deepEqual(server.projects[0].document, compiled);
+  assert.equal(server.projects[0].generations[0].status, "complete");
+  assert.equal(client.state.projects[0].document.shots[0].action, "Unsubmitted shot");
+  await client.save();
+  assert.equal(server.projects[0].name, "Unsubmitted title");
+  assert.equal(server.projects[0].document.shots[0].action, "Unsubmitted shot");
 });
 
 test("reload archives a stale draft for review and leaves server projects and uncertain preparations untouched", async () => {

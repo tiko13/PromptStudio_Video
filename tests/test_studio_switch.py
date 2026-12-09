@@ -105,12 +105,13 @@ class UnifiedStudioContractTests(unittest.TestCase):
         self.assertIn("Number(running.max)", events)
 
         executing_start = events.index('scope.listen(api, "executing"')
-        executing_handler = events[executing_start:executing_start + 700]
+        state_start = events.index('scope.listen(api, "progress_state"', executing_start)
+        executing_handler = events[executing_start:state_start]
+        self.assertIn("samplerStepTotal(current.samplerStep)", executing_handler)
         self.assertIn("samplerComplete", executing_handler)
         self.assertIn('node == null || samplerComplete ? "finalizing" : "generating"', executing_handler)
         self.assertIn("updateProgress(id", executing_handler)
 
-        state_start = events.index('scope.listen(api, "progress_state"')
         state_end = events.index('scope.listen(api, "execution_success"', state_start)
         state_handler = events[state_start:state_end]
         self.assertIn("const progress = runningProgress(event)", state_handler)
@@ -225,14 +226,10 @@ class UnifiedStudioContractTests(unittest.TestCase):
         self.assertIn(".psvstudio-additional-input-row", self.styles)
 
     def test_director_progress_prefers_live_token_counts(self):
-        activity_start = self.source.index("function llmActivityLabel")
-        activity_end = self.source.index("function llmGeneratedTokenCount", activity_start)
-        activity = self.source[activity_start:activity_end]
         start = self.source.index("function directorJobStatusText")
         end = self.source.index("async function pollDirectorJob", start)
         progress = self.source[start:end]
-        self.assertIn('return "Processing"', activity)
-        self.assertIn('return "Thinking / processing"', activity)
+        self.assertRegex(self.source, r'import \{[^}]*llmActivityLabel[^}]*\} from "[^"]+/llm/status\.js"')
         self.assertIn("llmGeneratedTokenCount(provider)", progress)
         self.assertIn("tokens received", progress)
         self.assertIn("llmActivityLabel", progress)

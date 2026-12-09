@@ -6,7 +6,6 @@ import re
 
 from .contracts import PromptDocumentError, effective_duration, model_references, normalize_document
 from .prompt_advisories import link_dialogue
-from .vocabulary import shared_rules
 from .adapter_contract import has_reference_adapters
 
 
@@ -1044,19 +1043,6 @@ def validate_reference_semantics(document):
 
 
 def compile_prompt(value, *, use_override=True):
-    compiled = _compile_prompt(value, use_override=use_override)
-    try:
-        result = shared_rules().enforce(compiled)
-    except ValueError as exc:
-        raise PromptDocumentError(str(exc)) from exc
-    # Vocabulary replacements must not damage the H3 wire grammar.
-    grammar = r"<[^>]+>|\[Shot \d+\]|(?:integrated_multimodal_description|overall_soundscape|non_diegetic_music):"
-    if re.findall(grammar, compiled) != re.findall(grammar, result):
-        raise PromptDocumentError("A forbidden-word replacement conflicts with required video prompt syntax. Change that rule.")
-    return result
-
-
-def _compile_prompt(value, *, use_override=True):
     document = normalize_document(value)
     if use_override and document["prompt_override"]:
         return document["prompt_override"]

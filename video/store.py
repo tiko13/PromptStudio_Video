@@ -476,7 +476,7 @@ def _project_summary(project):
     return {"id": project["id"], "name": str(project.get("name") or "Untitled video")[:200],
             "brief": str(project.get("brief") or "")[:200], "workflow_id": project.get("workflow_id", ""),
             "created_at": project.get("created_at", 0), "updated_at": project.get("updated_at", 0),
-            "generation_count": len(generations),
+            "generation_count": len(generations), "shot_count": len((project.get("document") or {}).get("shots") or []),
             "pending_count": sum(generation.get("status") in {"validating", "compiling", "queueing", "queued", "generating"} for generation in generations),
             "last_generation_status": generations[-1].get("status") if generations else None}
 
@@ -523,6 +523,10 @@ def read_project_query(path, directory, query, _index=None):
     page = ordered[offset:offset + limit]
     selected = list(page)
     active = index.get("active_project_id")
+    edited = set(query.getall("edited_project", [])) if hasattr(query, "getall") else set()
+    if edited:
+        outside = edited.difference(item["id"] for item in selected)
+        selected.extend(entry["summary"] for entry in entries if entry["id"] in outside)
     if query.get("include_active") == "1" and offset == 0 and active and all(item["id"] != active for item in selected):
         selected.extend(entry["summary"] for entry in entries if entry["id"] == active)
     if query.get("include_pending") == "1" and offset == 0:
@@ -533,6 +537,13 @@ def read_project_query(path, directory, query, _index=None):
     if query.get("summaries") == "1":
         result.update({"summaries": selected, "projects": []})
     else:
+        if query.get("sidebar") == "1":
+            result["summaries"] = selected
+            visible = (active or (page[0]["id"] if page else None)) if query.get("include_active") == "1" else None
+            selected = [item for item in selected if item["id"] == visible or item["id"] in edited
+                        or query.get("include_pending") == "1" and item.get("pending_count")]
+            if not selected:
+                return {**result, "projects": []}, 200
         selected_index, loaded = service.read_selected_snapshot(directory, index, "projectFiles", "project", [item["id"] for item in selected])
         if selected_index is not index:
             return read_project_query(path, directory, query, selected_index)

@@ -47,8 +47,6 @@ class DirectorPolicyTests(unittest.TestCase):
         self.addCleanup(planner.stop)
 
     def test_initial_prompt_bytes_match_twenty_baseline_cases(self):
-        # Canonical baseline hashes exclude user-specific vocabulary policies.
-        self.enterContext(patch.object(director.shared_rules(), "load_rules", return_value=[]))
         rows = measurement_report()
         # Original reference fixtures generated random IDs, so only the four
         # reference-free baseline message hashes are stable. For all modes,

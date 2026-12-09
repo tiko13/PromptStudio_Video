@@ -47,9 +47,9 @@ export function createVideoAdapterControls({ project, workflow, catalog, modelSn
       const available = (catalog.adapters || []).filter(item => kinds.includes(item.kind) && adapterMatchesType(item.name, loader.type));
       const id = item => `${item.category}:${item.name.replaceAll("\\", "/").toLowerCase()}`;
       const items = available.filter(item => !rows.some(row => id({...row, category:row.category || "loras"}) === id(item)))
-        .map(item => ({name:id(item), label:`${item.name} (${item.kind})`}));
+        .map(item => ({name:id(item), path:item.name, label:`${item.name} (${item.kind})`}));
       const add = make("div", ""); add.className = "promptstudio-lora-add";
-      if (!disabled && !loader.error && rows.length < 8) add.append(createSearchableSelect({items, label:`Add ${title}`,
+      if (!disabled && !loader.error && rows.length < 8) add.append(createSearchableSelect({items, folderType:loader.type, label:`Add ${title}`,
         placeholder:key === "content_loras" ? "Add a LoRA" : "Add a reference adapter", emptyText:`No ${title} available`, onSelect: selected => {
           const item = available.find(item => id(item) === selected);
           if (!item) return;

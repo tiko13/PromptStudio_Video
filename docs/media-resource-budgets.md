@@ -35,10 +35,10 @@ These are cooperative bounds. An individual FFmpeg codec/open/seek call cannot b
 Run from the Video repository with the Comfy VENV:
 
 ```powershell
-& 'C:\EasyDiffusion\ComfyUI\venv\Scripts\python.exe' -B -m unittest discover -s tests -p test_media_budgets.py
-& 'C:\EasyDiffusion\ComfyUI\venv\Scripts\python.exe' -B -m unittest discover -s tests -p test_continuation.py
-& 'C:\EasyDiffusion\ComfyUI\venv\Scripts\python.exe' -B -m unittest discover -s tests -p test_audio_mix.py
-& 'C:\EasyDiffusion\ComfyUI\venv\Scripts\python.exe' -B -m unittest discover -s tests -p test_motion_context.py
+& 'E:\EasyDiffusion\ComfyUI\venv\Scripts\python.exe' -B -m unittest discover -s tests -p test_media_budgets.py
+& 'E:\EasyDiffusion\ComfyUI\venv\Scripts\python.exe' -B -m unittest discover -s tests -p test_continuation.py
+& 'E:\EasyDiffusion\ComfyUI\venv\Scripts\python.exe' -B -m unittest discover -s tests -p test_audio_mix.py
+& 'E:\EasyDiffusion\ComfyUI\venv\Scripts\python.exe' -B -m unittest discover -s tests -p test_motion_context.py
 ```
 
 Synthetic CPU results on 2026-09-06 (64Ã—64 H.264, no GPU/model execution):
