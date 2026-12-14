@@ -100,17 +100,15 @@ Review compares required sections, spoken blocks, speaker IDs and visible text.
 shared LLM service and normal proposal review. It never directly changes the
 document or generation prompt, and structural checks are not a quality score.
 
-## Direct the video on a real timeline
+## Compose and review a video
 
-Plan multiple shots on a proportional, frame-snapped timeline. Reorder and trim them visually, then edit each shot's setup, camera, sound, visible text, and chronological action or dialogue steps.
+Start with **Story**. Write the opening action directly, choose a camera move and set the duration. Add media by role, insert its numbered token into the action, and use **Look & sound** for project style, ambience and score. The Director brief is for planning. **Checks** reviews the storyboard, reference mapping, camera, cast and audio before the server compiles the prompt.
 
-Each Shot Editor also contains a nested, shot-local timeline for overlapping
-actions, dialogue, generated sound cues, and exact imported audio. Semantic
-items use the timeline to compile guide-native chronological phrases such as
-"immediately," "then," and "while"; MiniMax receives numeric timestamps only
-for shot cuts. Exact audio is mixed after generation, so its waveform, gain,
-fades, source trim, and placement remain
-deterministic without forcing the project into REF2VA mode. The backend probes
+The project timeline keeps proportional shots, draggable cuts, guides and frame-based playback. **Timing** exposes roll/ripple, display units, resize policy and rehearsal controls. MiniMax treats cut timestamps as guidance. Within a shot, drag or use arrows to order actions and dialogue. **Cast** reuses speakers across shots. Older saved ranges still influence phrasing until you choose **Use list order** and save the shot.
+
+Open **Scene** for framing, **Camera** for movement, strength, speed and target, and **Details** for synchronized sounds and literal text. **Mix** handles imported recordings separately. Source trim, placement, gain and fades apply after rendering. H3 can cut earlier or later than the planned audio position. **Grab frame** adds a paused take's frame as project media. **Compose** returns from playback to editing, and **View takes** returns to the results.
+
+The backend probes
 the actual audio stream duration through PyAV and supports its common audio
 containers and codecs, including WAV, MP3, FLAC, OGG/Opus, M4A/AAC, AIFF, and
 WMA where the installed FFmpeg build provides the decoder.
@@ -122,7 +120,19 @@ Suggested file: docs/images/video-studio-timeline.png
 
 ## Collaborate with two local AI Directors
 
-Ask the **Video director** to critique or compose the whole production, or use the **Shot director** for a focused change. Both return reviewable structured proposals; nothing changes until you explicitly apply it.
+Ask the **Video director** to critique or compose the whole production, or use the **Shot director** for a focused change. Both return structured proposals for review. Director edits take effect when you apply them. Assigning an image role updates the media list immediately.
+
+The Director can use up to 40 messages within a configurable character budget. Existing saved budgets are respected. In **Local LLM and context settings**, choose **Use 64,000 characters** for the larger default. Allow additional room in your model for the H3 guide and response. Older turns drop out as whole exchanges. The current instruction must fit.
+
+Fixed cuts skip separate shot planning. Multi-shot composition and retiming use a validated plan. The reviewer compares the requested changes against the compiled prompt. A rejected proposal stays unapplied. Each new image is grounded separately, including object-only and empty frames. A successful empty observation is reusable. For overlapping dialogue, put the action in a step and specify the ongoing gesture in delivery, with only the exact words in the speech field.
+
+Run the opt-in local checks with the ComfyUI interpreter after loading one vision-capable llama.cpp model. The commands below use synthetic data without saving projects or rendering video.
+
+```text
+<ComfyUI-venv-python> -B tests/live_director_grounding.py
+<ComfyUI-venv-python> -B tests/live_director_planning.py --cases all
+<ComfyUI-venv-python> -B tests/live_director_planning.py --cases all --grounding test-results/grounding-live.json --output test-results/reference-live.json
+```
 
 <!-- Screenshot slot: Video director proposal with apply/discard review.
 Suggested file: docs/images/grand-director.png
@@ -254,7 +264,7 @@ The current vertical slice contains:
 - native ComfyUI MiniMax conditioning and latent creation;
 - lazy FL2VA/REF2VA model selection;
 - first-frame, last-frame, image, video, and audio reference loading;
-- nested per-shot action, dialogue, generated-sound, and exact-audio timelines with overlapping ranges;
+- ordered actions and dialogue, generated sounds and overlapping post-render audio clips per shot,
 - post-render exact-audio overlay/replacement with source trimming, gain, fades, and authoritative duration probing;
 - dependency-free native H3 Soft AV continuation with exact target-prefix masks, immutable parent/child lineage, separately viewable extension segments, and overlap-aware cumulative outputs;
 - a transactional full-screen Director Canvas with frame-snapped shot trimming, drag-to-reorder editing, media drag-and-drop, camera direction, dialogue, visible text, sound, and media roles;
@@ -358,8 +368,8 @@ on the newest answer to regenerate the same user turn. Each alternative keeps
 its own validated proposal and apply/discard state, and failed answers remain
 regenerable.
 
-The default 8,000-character context budget contains compact production data,
-canonical reference labels, and at most ten recent conversation messages. The
+The default 64,000-character context budget contains compact production data,
+canonical reference labels, and up to 40 recent conversation messages. The
 Video director never silently drops shots: increase the context budget if a
 large production does not fit. Older chat turns are discarded first when that
 budget is tight; the current instruction is never tail-truncated, because doing

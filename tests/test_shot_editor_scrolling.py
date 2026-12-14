@@ -31,15 +31,12 @@ class ShotEditorScrollingTests(unittest.TestCase):
         self.assertIn("grid-template-rows: auto max-content", sequence)
         self.assertIn("overflow: visible", step_list)
 
-    def test_timeline_cues_have_direct_drag_and_resize_controls(self):
-        handle = self.rule(".psvstudio-shot-cue-handle")
-
-        self.assertIn("width: 12px", handle)
-        self.assertIn("setPointerCapture", self.script)
-        self.assertIn("shotTimelineDragEdge", self.script)
-        self.assertIn("drag either edge to change start/end", self.script)
-        self.assertIn('"Automatic flow"', self.script)
-        self.assertIn("item.timing_explicit = true", self.script)
+    def test_shot_editor_uses_ordered_steps_and_separate_audio_controls(self):
+        self.assertNotIn(".psvstudio-shot-cue", self.styles)
+        self.assertNotIn("renderShotDetailTimeline", self.script)
+        self.assertIn("renderShotSteps(stepList, draft)", self.script)
+        self.assertIn("renderAudioMix(draft", self.script)
+        self.assertIn("useListOrder(draft)", self.script)
         self.assertIn("legacyAutoTiming", self.script)
 
 

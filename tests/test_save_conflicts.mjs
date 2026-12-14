@@ -1,4 +1,5 @@
-import {validateStoreResponse} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/chat/store-response.js";
+import {HISTORY_SAVE_TIMEOUT_MS, validateStoreResponse} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/chat/store-response.js";
+import {verifyTrainingAdmission} from "../../ComfyUI_PromptStudio/web/js/prompt-studio/ui/training-choice.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -50,7 +51,7 @@ function harness(server, shared = {}) {
   let fail = false;
   let loseAcknowledgement = false;
   let onPut = null;
-  const context = vm.createContext({ validateStoreResponse, archiveDraft, showRecoveredProjectDrafts: async () => {}, state, structuredClone, localStorage, sessionStorage, Map, Set, console,
+  const context = vm.createContext({ HISTORY_SAVE_TIMEOUT_MS, validateStoreResponse, verifyTrainingAdmission, archiveDraft, showRecoveredProjectDrafts: async () => {}, state, structuredClone, localStorage, sessionStorage, Map, Set, console,
     hasChoices, videoChoices:createChoiceController({fetchApi:async()=>{throw Error("Unexpected choice request in ordinary queue test");}}),
     videoDraftOutbox, videoDraftPending:Promise.resolve(true), videoDraftWrite:0,
     videoSubmissionJournal:createSubmissionJournal('video','generations',{outbox:videoDraftOutbox,prefix:'submission:'}),

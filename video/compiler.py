@@ -326,7 +326,14 @@ def _dialogue_text(event, *, speaker_anchor=""):
     ):
         speaker = speaker_anchor
     speaker_id = event["speaker_id"]
-    delivery = f" {event['delivery']}" if event.get("delivery") else ""
+    delivery = str(event.get("delivery") or "").strip().rstrip(".,:; ")
+    # Delivery is a modifier of the emitted verb. "Sung with a..." would
+    # otherwise become "sings Sung with a...". Never touch the lyric itself.
+    if event.get("performance") == "singing":
+        delivery = re.sub(r"^(?:sung|singing|sings)\s+(?=(?:with|in|while|as|to)\b)", "", delivery, flags=re.I)
+    else:
+        delivery = re.sub(r"^(?:spoken|speaking|says)\s+(?=(?:with|in|while|as|to)\b)", "", delivery, flags=re.I)
+    delivery = f" {delivery}" if delivery else ""
     dialogue = event["text"]
     if event.get("_continues_in") or (event.get("crosses_cut") and not event.get("utterance_id")):
         dialogue = f"<scenetrans>{dialogue}"
@@ -635,9 +642,24 @@ def _compile_base(document):
 
 def _definition_lines(document):
     lines = []
+    # A timbre reference follows the target voice. Only link an explicitly
+    # referenced delivery, never infer a voice from a copied soundtrack.
+    voices = {}
+    if not document["complete_silence"]:
+        for shot in document["shots"]:
+            for event in shot["steps"]:
+                if event["type"] == "dialogue":
+                    for token in re.findall(r"<Audio \d+>", _canonical_tokens(event.get("delivery") or "")):
+                        voices.setdefault(token, set()).add(event["speaker_id"])
+    timbre = {ref["label"] for ref in model_references(document) if "audio_reference" in ref["roles"]}
     for item in document["subject_definitions"]:
         label = item["label"].strip("<>")
-        lines.append(_canonical_tokens(f"<{label}> {item['text']}".rstrip()))
+        token = f"<{label}>"
+        definition = _canonical_tokens(f"{token} {item['text']}".rstrip())
+        if token in timbre and len(voices.get(token, ())) == 1 and not re.search(r"\(S\d+", definition):
+            voice = next(iter(voices[token]))
+            definition = _sentence(definition) + f" It supplies the vocal reference for the speaker ({voice})."
+        lines.append(definition)
     return lines
 
 

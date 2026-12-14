@@ -19,14 +19,14 @@ from video.director_policy import (
 from test_director import director_document, edit_request
 
 
-# Updated for the continuous-action shot planning policy; composition below
+# Updated for first-vocal-order IDs independent of reference labels; composition below
 # still verifies all policy sections against the canonical instructions.
 # Stable T2VA cases: small/large, shot/project.
 BASELINE_HASHES = (
-    "077f9d0e4f2f6f78b494d2eef9257d0861e0483d4cde67910f27f42354cafef6",
-    "1a8a680e2bda3b8a53c17fdc40e13fda83a294dd2d6c66d68261227ec764dd68",
-    "fa45e6da2ab119527b0ae5e50b9d98324162a9d6bf1a35bd4c030fd843477e24",
-    "e25075df4c9db5f212b90f4684dd77eb51b23730330dab4d92b7dbe141d29e55",
+    "b650733612ebd95992ae771e4d12e638c094a8cdd89b1aafbb0c5d646f25954e",
+    "f38ddea867a28cc16062af25f4d1595b3cbcf953c6e8f879bc12d6eb5bc91631",
+    "05d8a5849124c84c22677c706fe397e7a318b874ec35ec194073e05c2d6bd885",
+    "be4ded7aa6f3dc20cc1fa0302fcfb505bda2bd58381813268ec8ec249eb1bfca",
 )
 
 

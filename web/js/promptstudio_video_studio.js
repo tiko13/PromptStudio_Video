@@ -1,3 +1,4 @@
+import { coordinateGeneration, verifyTrainingAdmission } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/training-choice.js";
 import { syncLanReconnect } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/lan-reconnect.js";
 import { watchExternalGeneration } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/external-generation.js";
 import { createChoiceController, hasChoices, recordChoiceStage, choiceStageOutputs } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/generation/intermediate-choice.js";
@@ -5,8 +6,9 @@ import { watchIntermediatePreview } from "/extensions/ComfyUI_PromptStudio/js/pr
 import { createResponsiveShell } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/responsive-shell.js";
 import { copyEditorText } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/copy-editor.js";
 import { mountBackgroundTasks } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/background-tasks.js";
-import { frame, seconds, formatTime, parseTime, generatedFrames, timingPlan, shotDuration, editBoundary, changeDuration, guideRange, validateTimeline, createHistory } from './timeline-model.js';
-import { mountTransport, drawWaveform } from './timeline-media.js';
+import { frame, seconds, formatTime, parseTime, generatedFrames, timingPlan, editBoundary, changeDuration, guideRange, validateTimeline, createHistory } from './timeline-model.js';
+import { cameraLooks, looks, modeHint, voices, checkStory, useListOrder, hasLegacyCues } from './h3-composer.js';
+import { mountTransport } from './timeline-media.js';
 import { applyVideoAdapters, hasReferenceAdapters } from "./video-adapters.js";
 import { createVideoAdapterControls } from "./video-adapter-controls.js";
 import { observeGenerationThumbnail } from "./generation-thumbnails.js";
@@ -14,7 +16,7 @@ import { buildProposalReview, renderProposalReview } from "./director-proposal-r
 const directorReviewRequests = new Map();
 let videoAdapterCatalog = null;
 let videoAdapterCatalogRequest = null;
-import { validateStoreResponse } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/chat/store-response.js";
+import { HISTORY_SAVE_TIMEOUT_MS, validateStoreResponse } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/chat/store-response.js";
 import { workflowDefaults, setWorkflowDefault, markDefaultWorkflowOptions } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/settings/workflow-defaults.js";
 import { applyImageOutputSettings, commitImageOutputSettings } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/settings/image-output.js";
 import { mountImageOutputSettings } from "/extensions/ComfyUI_PromptStudio/js/prompt-studio/ui/image-output-settings.js";
@@ -106,6 +108,7 @@ const DIRECTOR_IMAGE_USAGES = Object.freeze([
   { value: "subject", label: "Subject / identity reference" },
   { value: "scene", label: "Scene / environment reference" },
   { value: "style", label: "Visual style reference" },
+  { value: "action", label: "Action / motion reference" },
   { value: "pose", label: "Pose reference" },
   { value: "camera", label: "Camera / composition reference" },
   { value: "storyboard", label: "Storyboard reference" },
@@ -196,9 +199,10 @@ const state = {
   timelinePosition: 0,
   timelineProjectId: '',
   timelineTransport: null,
-  shotTransport: null,
-  shotPosition: 0,
-  shotTimelineZoom: 1,
+  shotSection: "Scene",
+  composerSection: "Story",
+  composeProjectId: "",
+  advancedTiming: false,
   documentHistories: new Map(),
   shotHistory: null,
   shotDrag: null,
@@ -209,7 +213,7 @@ const state = {
   shotEditorShotId: "",
   shotEditorExpandedStepIds: new Set(),
   shotEditorRevealStepId: "",
-  shotTimelineSelectionId: "",
+  audioClipId: "",
   mediaDragId: "",
   mediaDropDocuments: new WeakSet(),
   mediaDropDepth: new WeakMap(),
@@ -373,7 +377,7 @@ function directorSettings() {
     )),
     thinking_mode: thinkingMode,
     max_response_tokens: responseTokens,
-    context_budget_chars: Math.max(4000, Math.min(32000, Number(video.context_budget_chars || 8000))),
+    context_budget_chars: Math.max(4000, Math.min(131072, Number(video.context_budget_chars || 64000))),
     temperature: profileValue("temperature", "thinking_temperature", 0.7),
     top_p: profileValue("top_p", "thinking_top_p", 0.9),
     top_k: profileValue("top_k", "thinking_top_k", 100),
@@ -409,7 +413,7 @@ function saveDirectorSettings(dialog = state.directorDialog) {
   const shared = directorSettings();
   const overrides = {
     max_response_tokens: Math.max(0, Math.min(131072, Number(directorControlValue(dialog, "psvstudio-director-max-tokens") || 0))),
-    context_budget_chars: Number(directorControlValue(dialog, "psvstudio-director-context-budget") || 8000),
+    context_budget_chars: Math.max(4000, Math.min(131072, Number(directorControlValue(dialog, "psvstudio-director-context-budget") || 64000))),
     request_timeout: Math.max(5, Math.min(3600, Number(directorControlValue(dialog, "psvstudio-director-timeout") || 600))),
   };
   try {
@@ -672,7 +676,7 @@ function persistDirectorSessions() {
   // migration; duplicating long conversations there blocks the UI thread.
 }
 
-function boundedDirectorMessages(messages, maximumChars = 6500) {
+function boundedDirectorMessages(messages, maximumChars = 64000) {
   const normalized = (messages || [])
     .filter(message => ["user", "assistant"].includes(message?.role) && String(message?.text || "").trim())
     .map(message => ({ role: message.role, content: String(message.text).trim() }));
@@ -692,7 +696,7 @@ function boundedDirectorMessages(messages, maximumChars = 6500) {
   let retainedMessages = 0;
   for (const turn of turns.slice().reverse()) {
     const cost = turn.reduce((total, message) => total + message.content.length + 32, 0);
-    if (retainedTurns.length && (used + cost > maximumChars || retainedMessages + turn.length > 10)) break;
+    if (retainedTurns.length && (used + cost > maximumChars || retainedMessages + turn.length > 40)) break;
     retainedTurns.push(turn);
     used += cost;
     retainedMessages += turn.length;
@@ -839,12 +843,9 @@ function directorRequestAttachments(project, draftAttachments) {
     if (result.length >= DIRECTOR_MAX_IMAGES) break;
     if (reference.kind !== "image" || !reference.path || paths.has(reference.path)) continue;
     const usage = (reference.roles || [])[0] || "describe";
-    const needsSubjectProfile = ["subject", "first_frame", "last_frame"].includes(usage)
-      && (!reference.subject_candidates?.length
-        || reference.subject_candidates.some(candidate =>
-          !candidate?.grounded_attributes
-          || !Object.keys(candidate.grounded_attributes).length));
-    if (reference.observed_visual_facts && !needsSubjectProfile) continue;
+    // An empty subject list is a valid observation for scenery and empty frames.
+    if (!DIRECTOR_IMAGE_USAGES.some(option => option.value === usage)
+        || reference.observed_visual_facts?.trim()) continue;
     result.push({
       id: `project-grounding-${reference.id}`,
       path: reference.path,
@@ -862,13 +863,17 @@ function directorRequestAttachments(project, draftAttachments) {
 function cacheDirectorVisionObservations(project, attachments, observations) {
   let changed = false;
   for (const observation of observations || []) {
-    const attachment = attachments.find(item => item.id === observation.attachment_id)
-      || attachments[Number(observation.index || 0) - 1];
-    if (!attachment || attachment.usage === "describe") continue;
+    const attachment = observation.attachment_id
+      ? attachments.find(item => item.id === observation.attachment_id)
+      : attachments[Number(observation.index || 0) - 1];
+    if (!attachment || attachment.usage === "describe" ||
+        (observation.usage && observation.usage !== attachment.usage)) continue;
     const reference = (project.document.references || []).find(item =>
-      item.id === attachment.reference_id || (item.kind === "image" && item.path === attachment.path));
+      item.kind === "image" && item.path === attachment.path && item.roles?.includes(attachment.usage)
+      && (!attachment.reference_id || item.id === attachment.reference_id));
     if (!reference) continue;
-    const facts = String(observation.observations || "").trim();
+    const facts = typeof observation.observations === "string" && observation.observations.trim();
+    if (!facts) continue;
     const candidates = Array.isArray(observation.subject_candidates)
       ? observation.subject_candidates.map(item => ({
           name: String(item?.name || "").trim(),
@@ -1097,6 +1102,8 @@ function commitDirectorImageReferences(project, attachments) {
     if (["first_frame", "last_frame"].includes(attachment.usage)) {
       for (const item of project.document.references) {
         if (item.id === reference.id || !(item.roles || []).includes(attachment.usage)) continue;
+        item.observed_visual_facts = "";
+        item.subject_candidates = [];
         item.roles = item.roles.filter(role => role !== attachment.usage);
         if (!item.roles.length) item.roles = [item.kind === "audio" ? "audio_reference" : "subject"];
         changed = true;
@@ -1376,9 +1383,9 @@ function ensureDirectorDialog() {
     <details class="psvstudio-director-settings"><summary>Local LLM and context settings</summary><div class="psvstudio-director-settings-grid">
       <div class="psvstudio-director-shared-llm"><span>Shared Prompt Studio LLM</span><strong id="psvstudio-director-shared-llm"></strong><small>Provider, endpoint, model, LLM configuration, thinking, and samplers are managed in the primary Prompt Studio settings.</small></div>
       <label><span>Response tokens · 0 = full available context</span><input id="psvstudio-director-max-tokens" type="number" min="0" max="131072" step="128" /></label>
-      <label><span>Context characters</span><input id="psvstudio-director-context-budget" type="number" min="4000" max="32000" step="1000" /></label>
+      <label><span>Context characters</span><input id="psvstudio-director-context-budget" type="number" min="4000" max="131072" step="1" /></label>
       <label><span>Inactivity timeout seconds</span><input id="psvstudio-director-timeout" type="number" min="5" max="3600" step="30" /></label>
-    </div><small>Llama.cpp endpoint, model, reasoning cap, and server management come from the primary Prompt Studio settings. Approved document state plus at most ten recent messages are sent.</small></details>`;
+    </div><small>Llama.cpp endpoint, model, reasoning cap, and server management come from the primary Prompt Studio settings. The character budget covers project context and up to 40 recent messages in complete turns. Guides and response tokens need extra space in the model window.</small> <button type="button" class="psvstudio-button" id="psvstudio-director-reset-budget">Use 64,000 characters</button></details>`;
   const sharedModel = settings.llm_provider === "ollama"
     ? settings.ollama_model
     : (settings.llm_provider === "llamacpp" ? settings.llamacpp_model : "active model");
@@ -1389,7 +1396,13 @@ function ensureDirectorDialog() {
     settings.thinking_mode,
   ].filter(Boolean).join(" · ");
   dialog.querySelector("#psvstudio-director-max-tokens").value = String(settings.max_response_tokens);
-  dialog.querySelector("#psvstudio-director-context-budget").value = String(settings.context_budget_chars);
+  const contextBudget = dialog.querySelector("#psvstudio-director-context-budget");
+  contextBudget.value = String(settings.context_budget_chars);
+  dialog.querySelector("#psvstudio-director-reset-budget").addEventListener("click", () => {
+    contextBudget.value = "64000";
+    saveDirectorSettings(dialog);
+    contextBudget.focus();
+  });
   dialog.querySelector("#psvstudio-director-timeout").value = String(settings.request_timeout);
   dialog.querySelector("#psvstudio-director-clear").addEventListener("click", clearDirectorSession);
   dialog.querySelector("#psvstudio-director-close").addEventListener("click", () => dialog.close());
@@ -1453,8 +1466,9 @@ function openDirector(scope = "shot", prefill = "") {
 
 function directorRequestPayload(project, shot, scope, attachments, messages, jobId) {
   const normalizedScope = scope === "project" ? "project" : "shot";
+  const settings = saveDirectorSettings(state.directorDialog);
   return {
-    ...saveDirectorSettings(state.directorDialog),
+    ...settings,
     async: true,
     job_id: jobId,
     origin: { project_id: project.id, message_id: messages.at(-1)?.id || "" },
@@ -1472,7 +1486,7 @@ function directorRequestPayload(project, shot, scope, attachments, messages, job
     attachments: clone(attachments),
     pending_plan: clone(directorSession(project.id, normalizedScope).pending_plan || null),
     continuation_context: clone(project.extension_source?.director_context || null),
-    messages: boundedDirectorMessages(messages),
+    messages: boundedDirectorMessages(messages, settings.context_budget_chars),
   };
 }
 
@@ -1838,7 +1852,8 @@ async function sendDirectorMessage() {
   if (!messageText) messageText = projectScope
     ? "Inspect the attached image in the context of the entire video. Suggest concrete production improvements and propose multi-shot changes when useful."
     : "Inspect the attached image and suggest concrete improvements for the selected shot. Propose descriptive shot changes when useful.";
-  commitDirectorImageReferences(project, attachments);
+  // Automatically inspected media already belongs to the project. Its roles must stay intact.
+  commitDirectorImageReferences(project, attachments.slice(0, drafts.length));
   session.messages.push({
     id: makeId("director-message"), role: "user", text: messageText,
     attachments, created_at: Date.now(),
@@ -2214,6 +2229,8 @@ function setReferenceRole(project, reference, role) {
   if (["first_frame", "last_frame"].includes(role)) {
     for (const item of project.document.references) {
       if (item.id === reference.id || !(item.roles || []).includes(role)) continue;
+      item.observed_visual_facts = "";
+      item.subject_candidates = [];
       item.roles = item.roles.filter(value => value !== role);
       if (!item.roles.length) item.roles = [item.kind === "audio" ? "audio_reference" : "subject"];
     }
@@ -2334,7 +2351,7 @@ function mediaLimit(project, kind) {
   return "";
 }
 
-async function addMediaFiles(fileList) {
+async function addMediaFiles(fileList, role = "") {
   const files = Array.from(fileList || []);
   const supported = files.filter(mediaKind);
   if (!supported.length) {
@@ -2352,6 +2369,10 @@ async function addMediaFiles(fileList) {
   const errors = [];
   for (const file of supported) {
     const kind = mediaKind(file);
+    if (role && !referenceRoleOptions(kind).some(item => item.value === role)) {
+      errors.push("Choose media that matches the selected role.");
+      continue;
+    }
     const limitError = mediaLimit(project, kind);
     if (limitError) {
       errors.push(`${file.name}: ${limitError}`);
@@ -2362,9 +2383,13 @@ async function addMediaFiles(fileList) {
       const dimensions = await fileMediaDimensions(file, kind);
       const path = await uploadMediaFile(file);
       project.document.references ||= [];
+      if (["first_frame", "last_frame"].includes(role) && project.document.references.some(item => item.roles?.includes(role))) {
+        errors.push("That frame is already assigned. Change its role first.");
+        continue;
+      }
       const reference = {
         id: makeId("reference"), kind, path, name: file.name || path.split("/").pop(),
-        roles: defaultReferenceRoles(project, kind), prompt: "", label: "",
+        roles: role ? [role] : defaultReferenceRoles(project, kind), prompt: "", label: "",
         trim_start: 0, trim_end: null, use_embedded_audio: false,
         source_width: dimensions?.width || 0, source_height: dimensions?.height || 0,
         duration_seconds: 0,
@@ -2389,7 +2414,7 @@ async function addMediaFiles(fileList) {
       errors.push(`${file.name}: ${error.message || error}`);
     }
   }
-  if (added) markProjectChanged({ render: true });
+  if (added) markProjectChanged({ project, render: true });
   const summary = `${added} media file${added === 1 ? "" : "s"} added to project references.`;
   setStatus(errors.length ? `${summary} ${errors.join(" ")}` : summary, errors.length ? "warning" : "ready");
 }
@@ -2581,7 +2606,9 @@ function newActionStep(text = "") {
 
 function newDialogueStep(shot = null) {
   const existing = ensureShotSteps(shot).filter(step => step.type === "dialogue");
-  const previous = existing.at(-1);
+  const previous = existing.at(-1) || activeProject()?.document.shots
+    .slice(0, activeProject().document.shots.findIndex(item => item.id === shot?.id))
+    .flatMap(item => item.steps || []).findLast(item => item.type === "dialogue");
   return {
     id: makeId("dialogue"), type: "dialogue", speaker: previous?.speaker || "The speaker",
     speaker_id: previous?.speaker_id || "S1", language: previous?.language || "English",
@@ -2624,7 +2651,7 @@ function shotLocalDuration(project, shotId) {
   ) - Number(project.document.shots[index].start || 0));
 }
 
-function ensureShotTimeline(shot, duration) {
+function prepareShotDraft(shot, duration) {
   const steps = ensureShotSteps(shot);
   const cues = syncShotSoundCues(shot);
   shot.audio_clips = Array.isArray(shot.audio_clips) ? shot.audio_clips : [];
@@ -3089,7 +3116,7 @@ async function reviewProjectConflicts() {
   } catch (error) { showProjectSaveFailure(error); }
 }
 
-async function fetchProjectStore({ page = false, cursor = null, ids = null } = {}) {
+async function fetchProjectStore({ page = false, cursor = null, ids = null, timeoutMs } = {}) {
   const params = new URLSearchParams();
   params.set("sidebar", "1");
   params.set("limit", page ? "20" : "1");
@@ -3108,12 +3135,12 @@ async function fetchProjectStore({ page = false, cursor = null, ids = null } = {
     for (const id of new Set(records)) params.append("edited_project", id);
   }
   const url = `${PROJECTS_ENDPOINT}${params.size ? `?${params}` : ""}`;
-  let response = await api.fetchApi(url);
+  let response = await api.fetchApi(url, { timeoutMs });
   let data = await response.json().catch(() => ({}));
   if (!response.ok || !Array.isArray(data.projects)) throw new Error(data.error || "Video projects could not be loaded.");
   if (await prepareHistoryIndex(data, state.panel?.querySelector('.psvstudio-sidebar'), PROJECTS_ENDPOINT,
       async () => { await loadProjects(); renderAll(); resumeGenerationPolling(); })) {
-    response = await api.fetchApi(url);
+    response = await api.fetchApi(url, { timeoutMs });
     data = await response.json().catch(() => ({}));
     if (!response.ok || !Array.isArray(data.projects)) throw new Error(data.error || "Video projects could not be loaded.");
   }
@@ -3155,12 +3182,13 @@ async function persistProjects({ immediate = false, generationOnly = false, comp
         revision:state.projectRevision,active_project_id:activeId});
       const response = await api.fetchApi(PROJECTS_ENDPOINT, {
         method: "PUT",
+        timeoutMs: HISTORY_SAVE_TIMEOUT_MS,
         headers: { "Content-Type": "application/json" },
         body,
       });
       const data = await response.json().catch(() => ({}));
       if (response.status === 409) {
-        const remote = await fetchProjectStore();
+        const remote = await fetchProjectStore({ timeoutMs: HISTORY_SAVE_TIMEOUT_MS });
         const conflicts = [];
         const merged = mergeProjectVersions(state.projectBase, savedSnapshot, remote.projects, conflicts);
         state.projectConflicts = conflicts;
@@ -3232,7 +3260,7 @@ async function saveReviewedProjectDifference(item) {
   const project = next.projects.find(project => project.id === id);
   if (project) project.updated_at = Date.now();
   const response = await api.fetchApi(PROJECTS_ENDPOINT, {
-    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    method: 'PUT', timeoutMs: HISTORY_SAVE_TIMEOUT_MS, headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ version: 2, revision: current.revision, partial: true, projects: project ? [project] : [], deletedProjectIds: project ? [] : [id] }),
   });
   const result = await response.json();
@@ -3364,6 +3392,7 @@ function createProjectRecord() {
 
 function newProject() {
   const project = createProjectRecord();
+  state.composerSection = "Story";
   closeVideoDrawer();
   markProjectChanged({ render: true });
   void persistProjects();
@@ -3571,6 +3600,7 @@ function addShot() {
   try { validateTimeline(candidate); } catch (error) { setStatus(error.message + ' Move or shorten the last shot’s timed events first.', 'warning'); return; }
   project.document = candidate.document;
   state.selectedShotId = shot.id;
+  state.composerSection = "Story";
   markProjectChanged({ render: true });
   return shot;
 }
@@ -4523,6 +4553,7 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
       handoffToken = String(result.handoff_token || "");
     }
     if (existingGeneration?.status === "cancelled") return;
+    await verifyTrainingAdmission(api.fetchApi.bind(api));
     try { queued = await api.queuePrompt(-1, queuedSnapshot); }
     catch (error) { videoChoices.abort(preparedChoice); throw error; }
     if (!queued?.prompt_id) videoChoices.abort(preparedChoice);
@@ -4536,7 +4567,7 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
       const current = owner?.generations.find(item => item.id === generationId);
       if (!current) throw new Error("The originating Choice generation no longer exists.");
       try {
-        return await queueSnapshot(owner, workflow, clone(savedSnapshot), clone(metadata), current, continuation);
+        return await withTrainingChoice(() => queueSnapshot(owner, workflow, clone(savedSnapshot), clone(metadata), current, continuation));
       } catch (error) {
         const failedProject = state.projects.find(item => item.id === project.id);
         const failed = failedProject?.generations.find(item => item.id === generationId);
@@ -4632,6 +4663,14 @@ async function queueSnapshot(project, workflow, snapshot, metadata, existingGene
   } finally { submission.release(); }
 }
 
+function withTrainingChoice(submit, trigger = null) {
+  const owner = activeProject()?.id;
+  return coordinateGeneration(api.fetchApi.bind(api), state.panel, () => {
+    if (activeProject()?.id !== owner) return setStatus("The active workspace changed. Click Generate again.", "warning");
+    return submit();
+  }, setStatus, {trigger, fingerprint: () => JSON.stringify(activeProject() && savedGenerationRestoreState(activeProject()))});
+}
+
 async function generateProject() {
   saveVideoPreferences();
   videoChoices.invalidate(activeProject()?.id);
@@ -4642,6 +4681,7 @@ async function generateProject() {
   }
   const project = activeProject();
   if (!project) return;
+  state.composeProjectId = "";
   if (isStructuredExtensionProject(project)) {
     // An explicitly restored snapshot takes precedence over extension preparation.
     if (pendingGenerationRestore(project)) return generateRestoredComparison(project);
@@ -5235,7 +5275,7 @@ function showRegenerateExtension(generation) {
       return;
     }
     try {
-      await regenerateExtension(project, generation, request, dialog, submit);
+      await withTrainingChoice(() => regenerateExtension(project, generation, request, dialog, submit));
     } catch (error) {
       setStatus(error.message || String(error), "error");
     }
@@ -5293,7 +5333,7 @@ function showContinueVideo(generation) {
   const submit = button("Quick generate", async () => {
     try {
       validateInputs();
-      await queueContinuation(project, generation, brief.trim(), duration, dialog, submit);
+      await withTrainingChoice(() => queueContinuation(project, generation, brief.trim(), duration, dialog, submit));
     } catch (error) { progress.textContent = error.message || String(error); }
   }, "psvstudio-button psvstudio-button-primary");
   submit.textContent = "Quick generate";
@@ -5563,6 +5603,7 @@ function generationView(project) {
 
 function selectGeneration(project, generation, part = "full") {
   if (activeProject()?.id !== project.id) return;
+  state.composeProjectId = "";
   const previous = generationView(project);
   if (generationId(previous.generation) !== generationId(generation) || previous.part !== part) state.timelinePosition = 0;
   state.generationViews.set(project.id, {id: generationId(generation), part});
@@ -5677,7 +5718,13 @@ function renderPreview() {
   title.append(el("strong", "", generation ? generationTitle(project, generation) : "Main video"));
   if (generation) title.append(el("small", "psvstudio-help", `${generation.workflow_name || "Video workflow"} · ${Number(part === "full" ? generation.total_effective_duration || generation.effective_duration || 0 : generation.effective_duration || 0).toFixed(2)}s · ${generation.status}`));
   head.append(title);
-  if (project) head.append(button("Global settings", () => showGlobalSettings(project)));
+  if (project) {
+    const tools = el("div", "psvstudio-shortcuts");
+    tools.append(button("Compose", () => switchWorkspace(true), "psvstudio-button psvstudio-button-primary"));
+    if (video && !isStructuredExtensionProject(project)) tools.append(button("Grab frame", () => grabFrame(project, video)));
+    tools.append(button("Global settings", () => showGlobalSettings(project)));
+    head.append(tools);
+  }
   details.append(head);
   if (!generation) return;
   if (generation.segment_outputs?.length) {
@@ -5725,7 +5772,7 @@ function generationActions(project, generation, video) {
   if (isExtension && ["complete", "error", "interrupted", "cancelled"].includes(generation.status)) {
     actions.append(button("Regenerate extension", () => showRegenerateExtension(generation), "psvstudio-button psvstudio-button-primary"));
   }
-  const replay = button("Replay exact", () => replayGeneration(generation));
+  const replay = button("Replay exact", () => withTrainingChoice(() => replayGeneration(generation)));
   replay.disabled = !generation.workflow_snapshot;
   actions.append(replay);
   if (generation.workflow_snapshot) {
@@ -6121,6 +6168,7 @@ function showGlobalSettings(project = activeProject()) {
   });
   dialog.addEventListener("close", () => {
     dialog.remove();
+    renderAll();
   }, { once: true });
   state.panel.ownerDocument.body.append(dialog);
   render();
@@ -6450,12 +6498,280 @@ function fitTimeline() {
   renderTimeline();
 }
 
+function sectionButtons(labels, current, onSelect) {
+  const nav = el("div", "psvstudio-section-buttons");
+  for (const label of labels) {
+    const control = button(label, () => {
+      onSelect(label);
+      const replacement = [...(state.shotEditorDialog || state.panel).querySelectorAll('.psvstudio-section-buttons button')]
+        .find(node => node.textContent === label && node.isConnected);
+      replacement?.focus({preventScroll: true});
+    });
+    control.setAttribute("aria-pressed", String(current === label));
+    nav.append(control);
+  }
+  return nav;
+}
+
+function cameraShortcuts(camera, refresh) {
+  const bar = el("div", "psvstudio-shortcuts");
+  for (const [label, type, amplitude, speed] of cameraLooks) {
+    if (!state.config.camera_types.includes(type)) continue;
+    const preset = button(label, () => {
+      Object.assign(camera, {type, amplitude, speed});
+      refresh();
+    });
+    preset.title = [type, amplitude, speed].filter(v => v !== 'default').join(' · ');
+    preset.setAttribute('aria-pressed', String(camera.type === type && camera.amplitude === amplitude && camera.speed === speed));
+    bar.append(preset);
+  }
+  return bar;
+}
+
+function composerReferences(project) {
+  const refs = project.document.references || [];
+  return refs.filter(ref => !ref.roles?.some(role => ['exact_audio', 'timeline_guide'].includes(role)))
+    .map(ref => ({token: '<' + referenceDisplayLabel(refs, ref) + '>', ref}));
+}
+
+function appendReferenceButtons(container, project, input) {
+  const refs = composerReferences(project);
+  if (!refs.length) return;
+  const bar = el("div", "psvstudio-shortcuts");
+  bar.append(el("small", "psvstudio-help", "Insert"));
+  for (const {token, ref} of refs) {
+    const insert = button(token, () => {
+      const start = input.selectionStart, end = input.selectionEnd;
+      const prefix = start && !/\s/.test(input.value[start - 1]) ? ' ' : '';
+      const suffix = /\S/.test(input.value[end] || '') ? ' ' : '';
+      input.setRangeText(prefix + token + suffix, start, end, "end");
+      input.dispatchEvent(new Event('input', {bubbles:true}));
+      input.focus();
+    });
+    insert.title = [ref.name || ref.path, ...ref.roles || []].join(" · ");
+    bar.append(insert);
+  }
+  container.append(bar);
+}
+
+function switchWorkspace(compose) {
+  const project = activeProject();
+  state.composeProjectId = compose ? project.id : "";
+  if (compose) state.panel.querySelector('#psvstudio-preview video')?.pause();
+  renderTimeline();
+}
+
+function renderComposer(project) {
+  const host = state.panel.querySelector("#psvstudio-compose");
+  if (!host) return;
+  const hasTakes = Boolean(project?.generations?.length);
+  const compose = project && (!hasTakes || project.id === state.composeProjectId);
+  const workspace = host.parentElement;
+  const media = workspace.querySelector('.psvstudio-media-panel');
+  const target = compose ? host : workspace.querySelector('.psvstudio-timeline-content');
+  if (media.parentElement !== target) target.append(media);
+  workspace.dataset.compose = String(Boolean(compose));
+  host.hidden = !compose;
+  workspace.querySelector('.psvstudio-editor-scroll').hidden = Boolean(compose);
+  if (!compose) return;
+  const doc = project.document;
+  const shot = selectedShot(project);
+  const board = host.querySelector('.psvstudio-board');
+  const index = doc.shots.indexOf(shot);
+  const mode = localResolvedMode(doc);
+  const extension = isStructuredExtensionProject(project);
+  const top = el("div", "psvstudio-board-heading");
+  const title = el("div");
+  title.append(el("small", "", "MINIMAX H3  /  " + mode.toUpperCase()), el("h2", "", "Shot " + (index + 1) + " of " + doc.shots.length));
+  const tools = el("div", "psvstudio-shortcuts");
+  if (hasTakes) tools.append(button("View takes (" + project.generations.length + ")", () => switchWorkspace(false)));
+  tools.append(button("Global settings", () => showGlobalSettings(project)));
+  top.append(title, tools);
+  const nav = sectionButtons(["Story", "Look & sound", "Checks"], state.composerSection, section => {
+    state.composerSection = section;
+    renderComposer(project);
+  });
+  const body = el('div', 'psvstudio-board-body');
+  board.replaceChildren(top, nav, body);
+  if (!shot) return;
+  if (doc.prompt_override) body.append(button("Manual prompt active · Review override", compilePreview, "psvstudio-button psvstudio-override"));
+  const changed = () => { markProjectChanged(); renderTimeline(); renderInspector(); };
+  const edit = (kind = "") => {
+    openShotEditor(shot.id);
+    if (!kind) return;
+    const draft = state.shotEditorDraft;
+    const step = kind === "action" ? newActionStep() : newDialogueStep(draft);
+    draft.steps.push(step);
+    state.shotEditorExpandedStepIds = new Set([step.id]);
+    state.shotEditorRevealStepId = step.id;
+    renderShotEditorDialog();
+  };
+  if (state.composerSection === 'Story') {
+    const steps = ensureShotSteps(shot);
+    const first = steps[0];
+    const speech = first?.type === 'dialogue';
+    const name = speech ? (first.speaker_id + " · " + (first.performance === 'singing' ? "Exact lyrics" : "Exact dialogue")) : "Opening action";
+    const action = textArea(first?.text, value => {
+      if (!steps.length && value.trim()) steps.push(newActionStep());
+      if (!steps.length) return;
+      steps[0].text = value;
+      markProjectChanged();
+      const summary = shotStepSummary(shot);
+      const block = state.panel.querySelector('.psvstudio-shot-block.is-selected .psvstudio-shot-summary');
+      const card = state.panel.querySelector('.psvstudio-shot-nav-card.is-selected');
+      if (block) block.textContent = summary;
+      if (card) {
+        card.querySelector('p').textContent = summary;
+        card.querySelector('small').textContent = storyboardSummary(shot);
+      }
+    }, 3, speech ? PLACEHOLDERS.dialogue : modeHint(mode, index, doc.shots.length));
+    action.ariaLabel = name;
+    body.append(field(name, action));
+    if (!speech) appendReferenceButtons(body, project, action);
+    const actions = el("div", "psvstudio-shortcuts");
+    actions.append(button("+ Action", () => edit("action")), button("+ Dialogue", () => edit("dialogue")),
+      button("Open shot editor", () => edit(), "psvstudio-button psvstudio-button-primary"));
+    body.append(actions);
+    for (const step of steps.slice(1)) {
+      body.append(button(collapsedStepSummary(step), () => {
+        edit();
+        state.shotEditorExpandedStepIds = new Set([step.id]);
+        state.shotEditorRevealStepId = step.id;
+        renderShotEditorDialog();
+      }, 'psvstudio-button psvstudio-beat'));
+    }
+    const row = el('div', 'psvstudio-quick-settings');
+    const camera = shot.camera || {type:"Static Shot",speed:"default",amplitude:"default",target:""};
+    const changeCamera = () => { shot.camera = camera; changed(); };
+    const types = state.config.camera_types;
+    row.append(field("Camera", selectInput(types, camera.type, type => {
+      camera.type = type;
+      if (type === 'Static Shot') camera.speed = camera.amplitude = 'default';
+      changeCamera();
+    })), field(extension ? "Added seconds" : "Video seconds", requestedDurationControl(project, extension)));
+    body.append(row, cameraShortcuts(camera, changeCamera));
+    const brief = textArea(doc.main_description || project.brief, value => {
+      project.brief = doc.main_description = value;
+      markProjectChanged();
+    }, 2, "Describe the full scene for the Director…");
+    if (!extension) {
+      body.append(field("Director brief · planning only", brief));
+      const ask = button("Plan shots from brief", () => openDirector("project", "Plan shots from this brief. Preserve exact dialogue and visible text.\n" + brief.value.trim()));
+      ask.disabled = !brief.value.trim();
+      brief.addEventListener("input", () => { ask.disabled = !brief.value.trim(); });
+      body.append(ask);
+    }
+  } else if (state.composerSection === 'Look & sound') {
+    const locked = doc.references?.some(ref => ref.roles?.includes("first_frame")) && mode !== 'ref2va';
+    if (locked) body.append(el('small', 'psvstudio-help', 'The opening frame supplies the visual style.'));
+    else {
+      const style = textArea(doc.style, value => { doc.style = value; markProjectChanged(); }, 2, PLACEHOLDERS.style);
+      const presets = el('div', 'psvstudio-shortcuts');
+      for (const [label, value] of looks) {
+        const control = button(label, () => { doc.style = value; changed(); });
+        control.title = value;
+        control.setAttribute("aria-pressed", String(doc.style === value));
+        presets.append(control);
+      }
+      body.append(field("Visual style", style), presets);
+    }
+    body.append(field("Overall soundscape", textArea(doc.overall_soundscape, value => { doc.overall_soundscape = value; markProjectChanged(); }, 2, PLACEHOLDERS.soundscape)),
+      field("Background score", textArea(doc.non_diegetic_music, value => { doc.non_diegetic_music = value; markProjectChanged(); }, 2, PLACEHOLDERS.music)),
+      checkControl("Complete silence", doc.complete_silence, value => { doc.complete_silence = value; changed(); }),
+      button("Shot sounds & visible text", () => { edit(); state.shotSection = "Details"; renderShotEditorDialog(); }));
+  } else {
+    const refs = composerReferences(project);
+    const issues = checkStory(doc, mode, refs.map(item => item.token));
+    body.append(el('strong', '', globalSettingsSummary(project) + " · " + timingPlan(project).delivered + " frames"));
+    for (const {ref, token} of refs) body.append(el('div', 'psvstudio-route', token + ' · ' + (ref.roles || []).map(humanizePromptOption).join(', ') + ' · ' + (ref.name || ref.path)));
+    if (!issues.length) body.append(el('p', 'psvstudio-help', 'No story conflicts found. Review the compiled prompt below.'));
+    for (const {message, shotId} of issues) {
+      const pos = doc.shots.findIndex(item => item.id === shotId);
+      body.append(pos < 0 ? el("p", "psvstudio-help", message) :
+        button("Shot " + (pos + 1) + " · " + message, () => openShotEditor(shotId), 'psvstudio-button psvstudio-issue'));
+    }
+    if (extension) body.append(button("Preview extension prompt", compilePreview));
+    else {
+      const result = el('div', 'psvstudio-check-result');
+      body.append(result);
+      void renderCompiledCheck(project, result);
+    }
+  }
+}
+
+async function requestCompiledPrompt(document) {
+  const response = await api.fetchApi("/promptstudio-video/document/compile", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ document }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.compiled_prompt?.trim()) {
+    return {prompt: document.prompt_override || "", settingsError: data.error || "The shot settings could not be compiled."};
+  }
+  return {
+    prompt: data.compiled_prompt,
+    settingsPrompt: data.settings_prompt,
+    settingsError: data.settings_prompt_error,
+    advisories: data.advisories || [],
+  };
+}
+
+async function renderCompiledCheck(project, host) {
+  const feedback = el("small", "psvstudio-help", "Checking the prompt…");
+  feedback.setAttribute('role', 'status');
+  host.replaceChildren(feedback);
+  if (!state.apiConnected) { feedback.textContent = "Reconnect to check the prompt."; return; }
+  const snapshot = JSON.stringify(project.document);
+  try {
+    const data = await requestCompiledPrompt(project.document);
+    if (!host.isConnected || activeProject() !== project) return;
+    if (snapshot !== JSON.stringify(project.document)) {
+      feedback.textContent = "The project changed. Run checks again.";
+      host.append(button("Check again", () => renderCompiledCheck(project, host)));
+      return;
+    }
+    feedback.textContent = data.settingsError || "Compiled prompt · " + data.prompt.length + " characters";
+    for (const advice of data.advisories || []) host.append(el("small", "psvstudio-help", advice.message));
+    const actions = el('div', 'psvstudio-shortcuts');
+    if (data.prompt) {
+      const preview = el('textarea');
+      preview.ariaLabel = 'Compiled H3 prompt';
+      preview.readOnly = true;
+      preview.value = data.prompt;
+      host.append(preview);
+      actions.append(button("Copy prompt", () => copyEditorText(preview, feedback, "Prompt copied.")));
+    }
+    actions.append(button("Edit prompt", compilePreview), button("Review a rewrite", () => showRewriterReview(project)));
+    host.append(actions);
+  } catch (error) {
+    feedback.textContent = error.message || "Unable to check prompt.";
+    host.append(button("Retry", () => renderCompiledCheck(project, host)));
+  }
+}
+
+async function grabFrame(project, video) {
+  try {
+    if (video.readyState < 2 || !video.videoWidth || video.seeking) throw new Error("Wait for a video frame to load before capturing it.");
+    video.pause();
+    const canvas = el("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext("2d").drawImage(video, 0, 0);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("This video frame could not be captured.");
+    if (project !== activeProject() || !video.isConnected) return;
+    await addMediaFiles([new File([blob], "take-" + makeId("frame") + ".png", {type:"image/png"})]);
+  } catch (error) { setStatus(error.message, "error"); }
+}
+
 function renderTimeline() {
   const viewport = state.panel?.querySelector("#psvstudio-shot-list");
   const project = activeProject();
   const add = state.panel?.querySelector("#psvstudio-add-shot");
   const director = state.panel?.querySelector("#psvstudio-video-director");
   if (!viewport) return;
+  renderComposer(project);
   const previewMedia = state.panel.querySelector('#psvstudio-preview video[data-timeline-preview="true"]');
   viewport.dataset.timelineZoom = String(state.timelineZoom);
   const previewPlaying = previewMedia && !previewMedia.paused;
@@ -6471,6 +6787,13 @@ function renderTimeline() {
   if (!toolbar) { toolbar = el('div'); toolbar.id = 'psvstudio-timing-toolbar'; viewport.parentElement.before(toolbar); }
   toolbar.replaceChildren();
   renderTimelineToolbar(project, toolbar);
+  toolbar.dataset.advanced = String(state.advancedTiming);
+  toolbar.dataset.playable = String(Boolean(previewMedia));
+  const timingToggle = state.panel.querySelector('#psvstudio-timing-toggle');
+  timingToggle.setAttribute('aria-expanded', String(state.advancedTiming));
+  const plan = timingPlan(project);
+  state.panel.querySelector('#psvstudio-cut-summary').textContent =
+    plan.duration.toFixed(2) + 's · ' + plan.delivered + ' frames · Cut times guide H3';
   const duration = documentDuration(project);
   const minimumWidth = Math.max(420, viewport.clientWidth - 28);
   const scale = Math.max(state.timelineZoom, minimumWidth / duration);
@@ -6632,6 +6955,35 @@ function renderGuideRanges(project, lane, scale, width) {
   });
 }
 
+function addRoleChoices(lane, project) {
+  if (!project || isStructuredExtensionProject(project)) return;
+  const roles = [
+    ["First frame", "image", "first_frame"], ["Last frame", "image", "last_frame"],
+    ["Character", "image", "subject"], ["Location", "image", "scene"],
+    ["Motion clip", "video", "action"], ["Edit source", "video", "video_edit"],
+    ["Voice or sound", "audio", "audio_reference"],
+  ];
+  const shelf = el("div", "psvstudio-role-choices");
+  shelf.append(el("small", "psvstudio-help", "Add by role"));
+  const grid = el("div", "psvstudio-shortcuts");
+  for (const [label, kind, role] of roles) {
+    if (["first_frame", "last_frame"].includes(role) && project.document.references?.some(ref => ref.roles?.includes(role))) continue;
+    const choose = button(label, () => {
+      const file = el("input");
+      file.type = "file";
+      file.accept = kind + "/*";
+      file.addEventListener("change", () => {
+        if (project === activeProject() && file.files.length) void addMediaFiles(file.files, role);
+      }, {once: true});
+      file.click();
+    });
+    choose.title = "Add " + kind + " · " + referenceRoleOptions(kind).find(item => item.value === role).label;
+    grid.append(choose);
+  }
+  shelf.append(grid);
+  lane.append(shelf);
+}
+
 function renderMediaLane() {
   const lane = state.panel?.querySelector("#psvstudio-media-lane");
   const project = activeProject();
@@ -6639,7 +6991,12 @@ function renderMediaLane() {
   lane.replaceChildren();
   const references = project?.document?.references || [];
   if (!references.length) {
-    lane.append(el("span", "psvstudio-media-lane-empty", project ? "Drop media or paste an image" : "Create a project to add media"));
+    if (project && !isStructuredExtensionProject(project)) {
+      lane.append(button("Drop media, paste an image or browse", () => state.panel.querySelector("#psvstudio-media-input").click(), "psvstudio-media-lane-empty"));
+      addRoleChoices(lane, project);
+    } else {
+      lane.append(el("span", "psvstudio-media-lane-empty", project ? "This extension uses the source video." : "Create a project to add media"));
+    }
     return;
   }
   references.forEach((reference, index) => {
@@ -6782,6 +7139,7 @@ function renderMediaLane() {
     clearMediaDropMarkers(lane);
     moveReference(project, referenceId, destination);
   });
+  addRoleChoices(lane, project);
 }
 
 function showMediaPreview(reference, displayLabel = "Media", trigger = state.panel.ownerDocument.activeElement) {
@@ -6993,6 +7351,21 @@ function moveShotStep(shot, stepId, destination) {
 }
 
 function renderDialogueStep(body, step) {
+  const cast = voices(activeProject().document.shots, state.shotEditorDraft);
+  const options = cast.map(person => ({value: person.speaker_id, label: person.speaker_id + " · " + person.speaker}));
+  options.unshift({value: "", label: "Reuse a voice…"});
+  options.push({value: "new", label: "+ New speaker"});
+  const voice = selectInput(options, "", id => {
+    if (!id) return;
+    if (id === "new") {
+      let n = 1;
+      while (cast.some(person => person.speaker_id.split(",").includes("S" + n))) n++;
+      Object.assign(step, {speaker_id: "S" + n, speaker: ""});
+    } else Object.assign(step, cast.find(person => person.speaker_id === id));
+    renderShotEditorDialog();
+  });
+  voice.ariaLabel = "Cast";
+  body.append(field("Cast", voice));
   const speakerRow = el("div", "psvstudio-field-row");
   speakerRow.append(
     field("Speaker", textInput(step.speaker, value => { step.speaker = value; }, "text", PLACEHOLDERS.speaker)),
@@ -7099,7 +7472,9 @@ function renderShotSteps(container, shot) {
     if (step.type === "dialogue") {
       renderDialogueStep(body, step);
     } else {
-      body.append(field("Visible action or state change", textArea(step.text, value => { step.text = value; }, 3, PLACEHOLDERS.action)));
+      const action = textArea(step.text, value => { step.text = value; }, 3, PLACEHOLDERS.action);
+      body.append(field("Visible action or state change", action));
+      appendReferenceButtons(body, activeProject(), action);
     }
     body.hidden = !expanded;
     card.append(header, body);
@@ -7149,7 +7524,7 @@ function addExactAudioClip(shot, reference, duration, sourceDuration = 1) {
     mix_mode: "overlay",
   };
   (shot.audio_clips ||= []).push(clip);
-  state.shotTimelineSelectionId = clip.id;
+  state.audioClipId = clip.id;
   return clip;
 }
 
@@ -7169,6 +7544,7 @@ async function importExactAudioFile(file, shot, duration) {
   } catch (_) {
     metadata = { duration_seconds: browserDuration };
   }
+  if (project !== activeProject() || state.shotEditorDraft !== shot) return;
   const sourceDuration = Number(metadata.duration_seconds) || browserDuration;
   const reference = {
     id: makeId("reference"), kind: "audio", path, name: file.name || path.split("/").pop(),
@@ -7180,184 +7556,8 @@ async function importExactAudioFile(file, shot, duration) {
   (project.document.references ||= []).push(reference);
   addExactAudioClip(shot, reference, duration, sourceDuration);
   markProjectChanged();
+  renderMediaLane();
   setStatus(`${reference.name} added as exact timeline audio.`, "ready");
-}
-
-function snapShotTime(value, exact = false, fine = false) {
-  return exact && fine ? Math.round(Number(value || 0) * 48000) / 48000 : seconds(frame(value));
-}
-
-function sortTimedShotItems(shot) {
-  ensureShotSteps(shot);
-  syncShotSoundCues(shot);
-  shot.sounds = shot.sound_cues.map(cue => cue.text);
-}
-
-function beginShotTimelineDrag(event, item, duration, block, {
-  exact = false, edge = "move", displayStart = 0, displayEnd = 1 / 24,
-} = {}) {
-  if (event.button != null && event.button !== 0) return;
-  event.preventDefault();
-  event.stopPropagation();
-  const track = block.parentElement;
-  const bounds = track.getBoundingClientRect();
-  const pointerStart = event.clientX;
-  const pointerId = event.pointerId;
-  const scheduled = Number.isFinite(Number(item.start)) && Number.isFinite(Number(item.end))
-    && Number(item.end) > Number(item.start);
-  const initialStart = scheduled ? Number(item.start) : Number(displayStart);
-  const initialEnd = scheduled ? Number(item.end) : Number(displayEnd);
-  const minimum = exact ? 1 / 48000 : 1 / 24;
-  const original = clone(item);
-  let moved = false;
-  block.classList.add("is-dragging", `is-dragging-${edge}`);
-  block.setAttribute("aria-grabbed", "true");
-  try {
-    if (pointerId != null && block.setPointerCapture) block.setPointerCapture(pointerId);
-  } catch (_) {
-    // Document-level listeners below remain a safe fallback in embedded browsers.
-  }
-  const updateBlock = () => {
-    block.style.left = `${item.start / duration * 100}%`;
-    block.style.width = `${Math.max(.25, (item.end - item.start) / duration * 100)}%`;
-    block.querySelector("small").textContent = `${item.start.toFixed(exact ? 3 : 2)}–${item.end.toFixed(exact ? 3 : 2)}s`;
-    block.setAttribute("aria-label", `${block.dataset.cueLabel}. Start ${item.start.toFixed(exact ? 3 : 2)} seconds, end ${item.end.toFixed(exact ? 3 : 2)} seconds.`);
-  };
-  const ownerDocument = block.ownerDocument;
-  const move = moveEvent => {
-    if (pointerId != null && moveEvent.pointerId != null && moveEvent.pointerId !== pointerId) return;
-    if (Math.abs(moveEvent.clientX - pointerStart) < 1) return;
-    moved = true;
-    const delta = (moveEvent.clientX - pointerStart) / Math.max(1, bounds.width) * duration;
-    item.start = initialStart; item.end = initialEnd;
-    if (edge === "left") {
-      item.start = Math.max(0, Math.min(initialEnd - minimum, snapShotTime(initialStart + delta, exact, moveEvent.altKey)));
-    } else if (edge === "right") {
-      item.end = Math.min(duration, Math.max(initialStart + minimum, snapShotTime(initialEnd + delta, exact, moveEvent.altKey)));
-    } else {
-      const length = initialEnd - initialStart;
-      item.start = Math.max(0, Math.min(duration - length, snapShotTime(initialStart + delta, exact, moveEvent.altKey)));
-      item.end = item.start + length;
-    }
-    if (!exact) item.timing_explicit = true;
-    block.classList.remove("is-auto");
-    updateBlock();
-  };
-  const finish = finishEvent => {
-    if (pointerId != null && finishEvent?.pointerId != null && finishEvent.pointerId !== pointerId) return;
-    ownerDocument.removeEventListener("pointermove", move, true);
-    ownerDocument.removeEventListener("pointerup", finish, true);
-    ownerDocument.removeEventListener("pointercancel", finish, true);
-    ownerDocument.removeEventListener('keydown', escape, true);
-    try {
-      if (pointerId != null && block.hasPointerCapture?.(pointerId)) block.releasePointerCapture(pointerId);
-    } catch (_) {
-      // The browser may already have released capture on pointerup.
-    }
-    block.classList.remove("is-dragging", `is-dragging-${edge}`);
-    block.setAttribute("aria-grabbed", "false");
-    if (finishEvent?.type === 'pointercancel' || finishEvent?.key === 'Escape') {
-      for (const key of Object.keys(item)) delete item[key]; Object.assign(item, original);
-    } else if (moved) sortTimedShotItems(state.shotEditorDraft);
-    state.shotTimelineSelectionId = item.id;
-    renderShotEditorDialog();
-  };
-  const escape = key => { if (key.key === 'Escape') { key.preventDefault(); key.stopPropagation(); finish(key); } };
-  ownerDocument.addEventListener('keydown', escape, true);
-  ownerDocument.addEventListener("pointermove", move, true);
-  ownerDocument.addEventListener("pointerup", finish, true);
-  ownerDocument.addEventListener("pointercancel", finish, true);
-}
-
-function shotTimelineDragEdge(event, block) {
-  if (event.target.closest?.(".psvstudio-shot-cue-handle.is-left")) return "left";
-  if (event.target.closest?.(".psvstudio-shot-cue-handle.is-right")) return "right";
-  const bounds = block.getBoundingClientRect();
-  const edgeWidth = Math.min(14, Math.max(7, bounds.width / 3));
-  if (event.clientX - bounds.left <= edgeWidth) return "left";
-  if (bounds.right - event.clientX <= edgeWidth) return "right";
-  return "move";
-}
-
-function renderShotTimelineBlock(track, item, duration, kind, label, exact = false, displayRange = null) {
-  const scheduled = Number.isFinite(Number(item.start)) && Number.isFinite(Number(item.end))
-    && Number(item.end) > Number(item.start);
-  const start = scheduled ? Number(item.start) : Number(displayRange?.start || 0);
-  const end = scheduled ? Number(item.end) : Number(displayRange?.end || Math.min(duration, start + 1 / 24));
-  const block = el("button", `psvstudio-shot-cue is-${kind}${scheduled ? "" : " is-auto"}${state.shotTimelineSelectionId === item.id ? " is-selected" : ""}`);
-  block.type = "button";
-  block.dataset.cueLabel = label;
-  block.dataset.cueId = item.id;
-  block.style.left = `${start / duration * 100}%`;
-  block.style.width = `${Math.max(.25, (end - start) / duration * 100)}%`;
-  block.title = scheduled
-    ? `${label} · drag to move · drag either edge to change start/end`
-    : `${label} · automatic chronological flow · drag to author timing`;
-  block.setAttribute("aria-label", scheduled
-    ? `${label}. Start ${start.toFixed(exact ? 3 : 2)} seconds, end ${end.toFixed(exact ? 3 : 2)} seconds. Drag to move or resize.`
-    : `${label}. Automatic chronological flow. Drag to assign timing.`);
-  block.setAttribute("aria-grabbed", "false");
-  block.append(
-    el("span", "psvstudio-shot-cue-handle is-left"),
-    el("strong", "", label),
-    el("small", "", scheduled ? `${formatTime(start, exact ? "seconds" : state.timelineUnit)}–${formatTime(end, exact ? "seconds" : state.timelineUnit)}${exact ? "s" : ""}` : "Automatic flow"),
-    el("span", "psvstudio-shot-cue-handle is-right"),
-  );
-  block.addEventListener("click", () => {
-    state.shotTimelineSelectionId = item.id;
-    renderShotEditorDialog();
-  });
-  block.addEventListener("pointerdown", event => {
-    const edge = shotTimelineDragEdge(event, block);
-    beginShotTimelineDrag(event, item, duration, block, {
-      exact, edge, displayStart: start, displayEnd: end,
-    });
-  });
-  block.addEventListener('keydown', event => {
-    if (!['ArrowLeft','ArrowRight'].includes(event.key)) return;
-    event.preventDefault(); event.stopPropagation();
-    const delta = (event.key === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 1 : 1 / 24);
-    const currentStart = Number(item.start ?? start), currentEnd = Number(item.end ?? end);
-    const nudge = value => exact ? Math.round((value + delta) * 48000) / 48000 : seconds(frame(value) + frame(delta));
-    const minimum = exact ? 1 / 48000 : 1 / 24;
-    if (event.altKey) { item.start = currentStart; item.end = Math.min(duration, Math.max(currentStart + minimum, nudge(currentEnd))); }
-    else if (event.ctrlKey) { item.end = currentEnd; item.start = Math.max(0, Math.min(currentEnd - minimum, nudge(currentStart))); }
-    else { item.start = Math.max(0, Math.min(duration - (currentEnd - currentStart), nudge(currentStart))); item.end = item.start + currentEnd - currentStart; }
-    if (!exact) item.timing_explicit = true;
-    state.shotTimelineSelectionId = item.id; renderShotEditorDialog();
-    [...state.shotEditorDialog.querySelectorAll('[data-cue-id]')].find(node => node.dataset.cueId === item.id)?.focus();
-  });
-  if (exact) {
-    const reference = exactAudioReferences().find(ref => ref.id === item.reference_id);
-    const canvas = el('canvas', 'psvstudio-waveform'); canvas.ariaHidden = 'true'; block.prepend(canvas);
-    const sourceStart = Number(item.source_start || 0);
-    drawWaveform(canvas, mediaInputUrl(reference), sourceStart, Math.min(item.source_end ?? Infinity, sourceStart + end - start), reference?.duration_seconds);
-  }
-  track.append(block);
-  return block;
-}
-
-function renderShotTimelineLane(timeline, label, kind, items, duration, name, exact = false) {
-  const lane = el("div", `psvstudio-shot-timeline-lane is-${kind}`);
-  lane.append(el("div", "psvstudio-shot-timeline-lane-label", label));
-  const track = el("div", "psvstudio-shot-timeline-track");
-  track.dataset.playheadTrack = 'true';
-  const rows = [];
-  const slot = duration / Math.max(items.length, 1);
-  items.forEach((item, index) => {
-    const start = index * slot;
-    const visualLength = Math.min(slot * .82, Math.max(.5, duration * .25));
-    const end = Math.min(duration, Math.max(start + 1 / 24, start + visualLength));
-    const actualStart = Number(item.start ?? start), actualEnd = Number(item.end ?? end);
-    let row = rows.findIndex(occupied => occupied <= actualStart);
-    if (row < 0) row = rows.length;
-    rows[row] = actualEnd;
-    const block = renderShotTimelineBlock(track, item, duration, kind, name(item), exact, { start, end });
-    block.style.top = `${row * 56 + 4}px`; block.style.bottom = 'auto'; block.style.height = '48px';
-  });
-  track.style.minHeight = `${Math.max(1, rows.length) * 56}px`;
-  lane.append(track);
-  timeline.append(lane);
 }
 
 function timingNumberField(label, item, name, duration, render, { exact = false, nullable = false } = {}) {
@@ -7370,7 +7570,6 @@ function timingNumberField(label, item, name, duration, render, { exact = false,
     item[name] = value;
     if (['start','end'].includes(name)) {
       item.start ??= 0; item.end ??= duration;
-      if (!exact) item.timing_explicit = true;
     }
     render();
   }, {audio:exact});
@@ -7381,67 +7580,24 @@ function timingNumberField(label, item, name, duration, render, { exact = false,
   return control;
 }
 
-function renderShotTimelineInspector(container, shot, duration) {
-  const steps = ensureShotSteps(shot);
-  const cues = syncShotSoundCues(shot);
+function renderAudioClip(container, shot, duration, references) {
   const clips = shot.audio_clips || [];
-  const item = [...steps, ...cues, ...clips].find(value => value.id === state.shotTimelineSelectionId);
-  if (!item) {
-    container.append(el("div", "psvstudio-shot-timeline-hint", "Select a timeline item to edit precise timing. Hold Alt while dragging exact audio for fine positioning. Audio time entries use seconds on the mix sample grid."));
-    return;
-  }
-  const exact = clips.includes(item);
-  const automatic = !exact && (item.start == null || item.end == null);
-  const row = el("div", "psvstudio-shot-timeline-inspector-row");
+  const item = clips.find(value => value.id === state.audioClipId) || clips[0];
+  if (!item) return;
+  const row = el("div", "psvstudio-audio-grid");
   row.append(
-    timingNumberField("Start in shot (s)", item, "start", duration, renderShotEditorDialog, { exact }),
-    timingNumberField("End in shot (s)", item, "end", duration, renderShotEditorDialog, { exact }),
+    timingNumberField("Start in shot (s)", item, "start", duration, renderShotEditorDialog, { exact: true }),
+    timingNumberField("End in shot (s)", item, "end", duration, renderShotEditorDialog, { exact: true }),
   );
-  if (steps.includes(item)) {
-    const badge = el("span", "psvstudio-shot-timeline-guarantee is-generated", "Generated timing guidance");
-    const open = button("Open event details", () => {
-      state.shotEditorExpandedStepIds.add(item.id);
-      state.shotEditorRevealStepId = item.id;
-      renderShotEditorDialog();
-    });
-    const automaticFlow = button("Use automatic flow", () => {
-      delete item.start;
-      delete item.end;
-      delete item.timing_explicit;
-      renderShotEditorDialog();
-    });
-    automaticFlow.disabled = automatic;
-    container.append(badge, row, automaticFlow, open);
-    return;
-  }
-  if (cues.includes(item)) {
-    const automaticFlow = button("Use automatic flow", () => {
-      delete item.start;
-      delete item.end;
-      delete item.timing_explicit;
-      renderShotEditorDialog();
-    });
-    automaticFlow.disabled = automatic;
-    container.append(
-      el("span", "psvstudio-shot-timeline-guarantee is-generated", "Generated timing guidance"),
-      row,
-      automaticFlow,
-      field("Sound description", textInput(item.text, value => {
-        item.text = value;
-        shot.sounds = cues.map(cue => cue.text).filter(Boolean);
-      }, "text")),
-      button("Remove sound", () => {
-        shot.sound_cues = cues.filter(cue => cue.id !== item.id);
-        shot.sounds = shot.sound_cues.map(cue => cue.text);
-        state.shotTimelineSelectionId = "";
-        renderShotEditorDialog();
-      }, "psvstudio-button psvstudio-button-danger"),
-    );
-    return;
-  }
-  const project = activeProject();
-  const references = exactAudioReferences(project);
   const activeReference = references.find(reference => reference.id === item.reference_id);
+  if (activeReference) {
+    const player = el('audio');
+    player.src = mediaInputUrl(activeReference);
+    player.preload = 'metadata';
+    player.controls = true;
+    player.ariaLabel = 'Preview audio source';
+    container.append(player);
+  }
   const sourceEnd = timingNumberField("Source out (s)", item, "source_end", Number(activeReference?.duration_seconds) || 86400, renderShotEditorDialog, { exact: true, nullable: true });
   row.append(
     timingNumberField("Source in (s)", item, "source_start", Number(activeReference?.duration_seconds) || 86400, renderShotEditorDialog, { exact: true }),
@@ -7455,15 +7611,15 @@ function renderShotTimelineInspector(container, shot, duration) {
     timingNumberField("Fade out (s)", item, "fade_out", duration, renderShotEditorDialog, { exact: true }),
   );
   container.append(
-    el("span", "psvstudio-shot-timeline-guarantee is-exact", "Exact post-render media"),
+    el("span", "psvstudio-audio-guarantee is-exact", "Exact post-render media"),
     el(
-      "div", "psvstudio-shot-timeline-source-duration",
+      "div", "psvstudio-audio-source-duration",
       `${activeReference?.name || "Audio source"} · source duration ${Number(activeReference?.duration_seconds || 0).toFixed(3)}s · placed duration ${(Number(item.end) - Number(item.start)).toFixed(3)}s`,
     ),
     row,
     field("Audio asset", selectInput(references.map(reference => ({
       value: reference.id, label: reference.name || reference.path,
-    })), item.reference_id, value => { item.reference_id = value; })),
+    })), item.reference_id, value => { item.reference_id = value; renderShotEditorDialog(); })),
     field("Mix mode", selectInput([
       { value: "overlay", label: "Overlay generated audio" },
       { value: "replace", label: "Replace generated audio in range" },
@@ -7472,25 +7628,17 @@ function renderShotTimelineInspector(container, shot, duration) {
     fades,
     button("Remove audio clip", () => {
       shot.audio_clips = clips.filter(clip => clip.id !== item.id);
-      state.shotTimelineSelectionId = "";
+      state.audioClipId = "";
       renderShotEditorDialog();
     }, "psvstudio-button psvstudio-button-danger"),
   );
 }
 
-function renderShotDetailTimeline(shot, duration) {
+function renderAudioMix(shot, duration) {
   const project = activeProject();
-  const { steps, cues, clips } = ensureShotTimeline(shot, duration);
-  const wrapper = el("section", "psvstudio-shot-detail-timeline");
-  const header = el("div", "psvstudio-shot-detail-timeline-header");
-  const heading = el("div", "");
-  heading.append(
-    el("h3", "", "Inside this shot"),
-    el("small", "", `Shot-local timing · ${duration.toFixed(3)}s · drag blocks to move · drag edges to change start/end · overlaps allowed`),
-  );
+  const wrapper = el("section", "psvstudio-audio-mix");
   const controls = el("div", "psvstudio-inline");
-  timelineUndoButtons(controls, true);
-  controls.append(timingSelectField('Shot zoom', selectInput([{value:'1',label:'Fit'},{value:'2',label:'2×'},{value:'4',label:'4×'},{value:'8',label:'8×'}], String(state.shotTimelineZoom), value => { state.shotTimelineZoom = Number(value); renderShotEditorDialog(); })));
+  wrapper.append(el("small", "psvstudio-help", "Mix a recording after generation. Positions are in seconds from this shot’s planned cut. H3 may cut earlier or later."));
   const exactReferences = exactAudioReferences(project);
   exactReferences.forEach(reference => ensureAudioReferenceDuration(project, reference));
   const audioSelect = selectInput(exactReferences.map(reference => ({
@@ -7513,13 +7661,6 @@ function renderShotDetailTimeline(shot, duration) {
     }
   });
   controls.append(
-    button("Add sound", () => {
-      const cue = { id: makeId("sound"), text: "New synchronized sound" };
-      (shot.sound_cues ||= []).push(cue);
-      shot.sounds = shot.sound_cues.map(item => item.text);
-      state.shotTimelineSelectionId = cue.id;
-      renderShotEditorDialog();
-    }),
     audioSelect,
     button("Place audio", () => {
       const reference = exactReferences.find(item => item.id === audioSelect.value);
@@ -7530,48 +7671,19 @@ function renderShotDetailTimeline(shot, duration) {
     button("Import audio", () => fileInput.click(), "psvstudio-button psvstudio-button-primary"),
     fileInput,
   );
-  header.append(heading, controls);
-  const ruler = el("div", "psvstudio-shot-timeline-ruler");
-  ruler.append(el("span", "psvstudio-shot-timeline-ruler-label", ""));
-  const rulerTrack = el("div", "psvstudio-shot-timeline-ruler-track");
-  rulerTrack.dataset.playheadTrack = 'true';
-  rulerTrack.addEventListener('pointerdown', event => {
-    if (event.button !== 0) return;
-    state.shotTransport?.seek((event.clientX - rulerTrack.getBoundingClientRect().left) / rulerTrack.clientWidth * duration);
-  });
-  const ticks = Math.max(2, Math.min(12, Math.ceil(duration * 2)));
-  for (let index = 0; index <= ticks; index += 1) {
-    const tickTime = seconds(frame(duration * index / ticks));
-    const tick = el("span", index % 2 ? "" : "is-major", formatTime(tickTime, state.timelineUnit));
-    tick.style.left = `${tickTime / duration * 100}%`;
-    rulerTrack.append(tick);
+  controls.querySelector("button").disabled = !exactReferences.length;
+  wrapper.append(controls);
+  if (shot.audio_clips?.length) {
+    const clips = shot.audio_clips.map((clip, i) => ({
+      value: clip.id, label: `${i + 1} · ${exactReferences.find(ref => ref.id === clip.reference_id)?.name || 'Recording'} · ${clip.start.toFixed(2)}–${clip.end.toFixed(2)}s`,
+    }));
+    const current = clips.find(c => c.value === state.audioClipId) || clips[0];
+    wrapper.append(field("Placed clip", selectInput(clips, current.value, value => {
+      state.audioClipId = value;
+      renderShotEditorDialog();
+    })));
+    renderAudioClip(wrapper, shot, duration, exactReferences);
   }
-  ruler.append(rulerTrack);
-  const timeline = el("div", "psvstudio-shot-timeline-lanes");
-  renderShotTimelineLane(timeline, "ACTION", "action", steps.filter(step => step.type === "action"), duration, item => item.text || "Action");
-  renderShotTimelineLane(timeline, "DIALOGUE", "dialogue", steps.filter(step => step.type === "dialogue"), duration, item => item.text || "Dialogue");
-  renderShotTimelineLane(timeline, "SOUND", "sound", cues, duration, item => item.text || "Sound");
-  renderShotTimelineLane(timeline, "EXACT AUDIO", "audio", clips, duration, item => {
-    const reference = exactReferences.find(value => value.id === item.reference_id);
-    const sourceDuration = Number(reference?.duration_seconds || 0);
-    return `${reference?.name || "Audio clip"}${sourceDuration ? ` · ${sourceDuration.toFixed(3)}s source` : ""}`;
-  }, true);
-  const inspector = el("div", "psvstudio-shot-timeline-inspector");
-  renderShotTimelineInspector(inspector, shot, duration);
-  const scroll = el('div', 'psvstudio-shot-timeline-scroll');
-  scroll.tabIndex = 0;
-  scroll.setAttribute('role', 'region');
-  scroll.setAttribute('aria-label', 'Shot timing timeline');
-  const content = el('div', 'psvstudio-shot-timeline-content'); content.style.width = `${state.shotTimelineZoom * 100}%`;
-  content.append(ruler, timeline); scroll.append(content);
-  const output = latestTimingOutput(project);
-  let video = null;
-  wrapper.append(header);
-  if (output) { video = el('video', 'psvstudio-shot-timing-preview'); video.src = outputUrl(output); video.preload = 'metadata'; video.controls = true; enforceSingleVideoPlayback(video); wrapper.append(video); }
-  state.shotTransport = mountTransport(wrapper, { duration, position:state.shotPosition, offset:Number(shot.start || 0), media:video, unit:state.timelineUnit, label:'Shot',
-    range:state.shotRange, onRange:range => { state.shotRange = range; },
-    onPosition: time => { state.shotPosition = time; paintPlayhead(content, time, duration); } });
-  wrapper.append(el('small','psvstudio-help', `Project position = shot time + ${formatTime(shot.start, state.timelineUnit)}. Arrow keys move cues; Alt+Arrow trims the end; Ctrl+Arrow trims the start. Shift moves one second.`), scroll, inspector);
   return wrapper;
 }
 
@@ -7587,7 +7699,7 @@ function closeShotEditor({ force = false } = {}) {
     const view = state.panel?.ownerDocument.defaultView;
     if (!view?.confirm("Discard the unsaved changes to this shot?")) return false;
   }
-  state.shotTransport?.dispose();
+
   if (dialog.open) dialog.close();
   dialog.remove();
   state.shotEditorDialog = null;
@@ -7597,7 +7709,7 @@ function closeShotEditor({ force = false } = {}) {
   state.shotStepDragId = "";
   state.shotEditorExpandedStepIds = new Set();
   state.shotEditorRevealStepId = "";
-  state.shotTimelineSelectionId = "";
+  state.audioClipId = "";
   return true;
 }
 
@@ -7650,10 +7762,9 @@ function renderShotEditorDialog() {
   const project = activeProject();
   const index = project?.document?.shots?.findIndex(shot => shot.id === state.shotEditorShotId) ?? -1;
   if (!dialog || !draft || !project || index < 0) return;
-  state.shotTransport?.dispose();
+
   state.shotHistory?.record(draft);
   const previousSequenceScroll = dialog.querySelector('.psvstudio-shot-sequence')?.scrollTop || 0;
-  const previousTimelineScroll = dialog.querySelector('.psvstudio-shot-timeline-scroll')?.scrollLeft || 0;
   const previousStepScroll = dialog.querySelector(".psvstudio-step-list")?.scrollTop || 0;
   ensureShotSteps(draft);
   dialog.replaceChildren();
@@ -7668,13 +7779,16 @@ function renderShotEditorDialog() {
   const close = button("×", () => closeShotEditor(), "psvstudio-button psvstudio-icon-button");
   close.title = "Close shot editor";
   close.ariaLabel = close.title;
-  header.append(heading, close);
+  const historyTools = el('div', 'psvstudio-inline');
+  timelineUndoButtons(historyTools, true);
+  historyTools.append(close);
+  header.append(heading, historyTools);
 
   const workspace = el("div", "psvstudio-shot-editor-workspace");
   const setup = el("div", "psvstudio-shot-editor-setup");
   const essentials = inspectorDetails("Shot setup", true);
   if (index > 0) {
-    essentials.body.append(el('small', 'psvstudio-help', `Cut at ${formatTime(draft.start, state.timelineUnit)}. Use the main timeline's boundary controls to adjust adjacent shots together.`));
+    essentials.body.append(el('small', 'psvstudio-help', `Cut at ${formatTime(draft.start, state.timelineUnit)}. Adjust the cut on the project timeline.`));
   }
 
   const firstFrameLocked = index === 0 && (project.document.references || []).some(reference =>
@@ -7700,17 +7814,27 @@ function renderShotEditorDialog() {
     for (const [label, name] of setupFields) appendDraftShotTextField(essentials.body, label, draft, name);
   }
   if (index > 0) essentials.body.append(field("Transition", textInput(draft.transition, value => { draft.transition = value; }, "text", PLACEHOLDERS.transition)));
-  setup.append(essentials.details);
+  if (index && !firstFrameLocked) {
+    const previous = project.document.shots[index - 1];
+    essentials.body.prepend(button('Fill empty fields from previous shot', () => {
+      for (const [, key] of setupFields) if (!draft[key]?.trim()) draft[key] = previous[key] || '';
+      renderShotEditorDialog();
+    }));
+  }
 
   const cameraSection = inspectorDetails("Camera", true);
   const camera = draft.camera ||= { type: "Static Shot", amplitude: "default", speed: "default", target: "" };
   cameraSection.body.append(
-    field("Movement", selectInput(state.config.camera_types, camera.type, value => { camera.type = value; })),
+    field("Movement", selectInput(state.config.camera_types, camera.type, value => {
+      camera.type = value;
+      if (value === "Static Shot") camera.amplitude = camera.speed = "default";
+      renderShotEditorDialog();
+    })),
     field("Strength", selectInput(["default", "small", "large"], camera.amplitude, value => { camera.amplitude = value; })),
     field("Speed", selectInput(["default", "slow", "fast"], camera.speed, value => { camera.speed = value; })),
     field("Target or reveal", textInput(camera.target, value => { camera.target = value; }, "text", PLACEHOLDERS.cameraTarget)),
   );
-  setup.append(cameraSection.details);
+  cameraSection.body.prepend(cameraShortcuts(camera, renderShotEditorDialog));
 
   const additional = inspectorDetails("Sound, text, and notes");
   additional.body.append(
@@ -7722,12 +7846,21 @@ function renderShotEditorDialog() {
     }, 3, PLACEHOLDERS.sounds), "One sound event per line."),
     field("Notes", textArea(draft.notes || "", value => { draft.notes = value; }, 3, "Production notes for this shot.")),
   );
-  setup.append(additional.details);
+  const sections = {
+    Scene: essentials.body, Camera: cameraSection.body, Details: additional.body,
+    Mix: () => renderAudioMix(draft, Math.max(1 / 24, end - Number(draft.start || 0))),
+  };
+  const nav = sectionButtons(Object.keys(sections), state.shotSection, section => {
+    state.shotSection = section;
+    renderShotEditorDialog();
+  });
+  const selected = sections[state.shotSection];
+  setup.append(nav, typeof selected === 'function' ? selected() : selected);
 
   const sequence = el("section", "psvstudio-shot-sequence");
   const sequenceHeader = el("div", "psvstudio-shot-sequence-header");
   const sequenceTitle = el("div", "");
-  sequenceTitle.append(el("h3", "", "Chronological steps"), el("small", "", "Drag or use the arrows. MiniMax receives this exact top-to-bottom order."));
+  sequenceTitle.append(el("h3", "", "Chronological steps"), el("small", "", "Drag or use the arrows. Put actions and speech in story order."));
   const addControls = el("div", "psvstudio-inline");
   addControls.append(
     button("Expand all", () => {
@@ -7758,8 +7891,14 @@ function renderShotEditorDialog() {
   stepList.tabIndex = 0;
   stepList.ariaLabel = "Chronological shot steps";
   renderShotSteps(stepList, draft);
-  const detailTimeline = renderShotDetailTimeline(draft, Math.max(1 / 24, end - Number(draft.start || 0)));
-  sequence.append(detailTimeline, sequenceHeader, stepList);
+  sequence.append(sequenceHeader);
+  if (hasLegacyCues(draft)) {
+    const legacy = el("div", "psvstudio-legacy");
+    legacy.append(el("span", "", "Saved timing hints may change step order. Clear them to follow this list. Mixed recordings stay in place."),
+      button("Use list order", () => { useListOrder(draft); renderShotEditorDialog(); }));
+    sequence.append(legacy);
+  }
+  sequence.append(stepList);
   workspace.append(setup, sequence);
 
   const footer = el("footer", "psvstudio-shot-editor-footer");
@@ -7781,7 +7920,6 @@ function renderShotEditorDialog() {
   footer.append(left, right);
   dialog.append(header, workspace, footer);
   sequence.scrollTop = previousSequenceScroll;
-  dialog.querySelector('.psvstudio-shot-timeline-scroll').scrollLeft = previousTimelineScroll;
   const revealStepId = state.shotEditorRevealStepId;
   state.shotEditorRevealStepId = "";
   state.panel.ownerDocument.defaultView?.requestAnimationFrame(() => {
@@ -7805,18 +7943,22 @@ function openShotEditor(shotId = state.selectedShotId) {
   state.shotEditorShotId = shot.id;
   state.shotEditorDraft = clone(shot);
   state.shotEditorOriginal = clone(shot);
-  ensureShotTimeline(state.shotEditorDraft, shotLocalDuration(project, shot.id));
+  prepareShotDraft(state.shotEditorDraft, shotLocalDuration(project, shot.id));
   state.shotHistory = createHistory(state.shotEditorDraft);
-  state.shotPosition = 0; state.shotRange = null;
-  state.shotEditorExpandedStepIds = new Set();
+  state.shotSection = "Scene";
+  state.shotEditorExpandedStepIds = new Set(shot.steps.length ? [shot.steps[0].id] : []);
   state.shotEditorRevealStepId = "";
-  state.shotTimelineSelectionId = "";
+  state.audioClipId = "";
   const dialog = el("dialog", "psvstudio-shot-editor-dialog");
   dialog.addEventListener('keydown', event => timelineKeydown(event, true));
   dialog.setAttribute("aria-label", `Edit Shot ${project.document.shots.indexOf(shot) + 1}`);
   dialog.addEventListener("cancel", event => {
     event.preventDefault();
     closeShotEditor();
+  });
+  dialog.addEventListener('input', () => {
+    const undo = dialog.querySelector('.psvstudio-shot-editor-header .psvstudio-inline button');
+    if (undo) undo.disabled = false;
   });
   state.shotEditorDialog = dialog;
   state.panel.append(dialog);
@@ -7926,6 +8068,12 @@ function renderVideoAdditionalInputs(project) {
   return section.details;
 }
 
+function storyboardSummary(shot) {
+  const steps = ensureShotSteps(shot);
+  const dialogueCount = steps.filter(step => step.type === "dialogue").length;
+  return `${steps.length} step${steps.length === 1 ? "" : "s"} · ${dialogueCount} dialogue · ${shot.camera?.type || "No camera movement"}`;
+}
+
 function renderInspector() {
   const content = state.panel?.querySelector("#psvstudio-inspector-content");
   const project = activeProject();
@@ -7934,28 +8082,23 @@ function renderInspector() {
     ?? !state.panel.ownerDocument.defaultView.matchMedia('(max-width: 1400px), (any-pointer: coarse)').matches;
   content.replaceChildren();
   const heading = state.panel.querySelector("#psvstudio-inspector-title");
-  if (heading) heading.textContent = "Shots";
+  if (heading) heading.textContent = "Storyboard";
   if (!project) {
     content.append(el("div", "psvstudio-empty", "Create a project to begin building shots."));
     return;
   }
-  content.append(createVideoAdapterControls({ project, workflow: selectedWorkflow(project), catalog: videoAdapterCatalog, open: adaptersOpen,
+  const adapters = createVideoAdapterControls({ project, workflow: selectedWorkflow(project), catalog: videoAdapterCatalog, open: adaptersOpen,
     modelSnapshot: pendingGenerationRestore(project)?.generation?.workflow_snapshot
       || project.extension_source?.workflow_snapshot || selectedWorkflow(project)?.snapshot,
     disabled: isStructuredExtensionProject(project) || Boolean(pendingGenerationRestore(project)),
-    onChange: () => { markProjectChanged({ project }); renderHeader(); },
+    onChange: () => { markProjectChanged({ project }); renderHeader(); renderComposer(project); },
     onRefresh: () => refreshVideoAdapterCatalog(),
-  }));
+  });
   if (!videoAdapterCatalog && !videoAdapterCatalogRequest && state.apiConnected) void refreshVideoAdapterCatalog();
   const additionalInputs = renderVideoAdditionalInputs(project);
-  if (additionalInputs) content.append(additionalInputs);
-  const intro = el("div", "psvstudio-shots-intro");
-  intro.append(el("small", "", "Select a shot to locate it on the timeline. Open it to edit setup and chronological steps."));
-  content.append(intro);
+
   const list = el("div", "psvstudio-shot-navigator");
   project.document.shots.forEach((shot, index) => {
-    const steps = ensureShotSteps(shot);
-    const dialogueCount = steps.filter(step => step.type === "dialogue").length;
     const end = Number(project.document.shots[index + 1]?.start ?? documentDuration(project));
     const card = el("article", `psvstudio-shot-nav-card${shot.id === state.selectedShotId ? " is-selected" : ""}`);
     const select = button("", () => {
@@ -7968,7 +8111,7 @@ function renderInspector() {
     select.append(
       head,
       el("p", "", shotStepSummary(shot)),
-      el("small", "", `${steps.length} step${steps.length === 1 ? "" : "s"} · ${dialogueCount} dialogue · ${shot.camera?.type || "No camera movement"}`),
+      el("small", "", storyboardSummary(shot)),
     );
     select.addEventListener("dblclick", () => openShotEditor(shot.id));
     const actions = el("div", "psvstudio-shot-nav-actions");
@@ -7981,6 +8124,8 @@ function renderInspector() {
     const shot = addShot();
     if (shot) openShotEditor(shot.id);
   }, "psvstudio-button"));
+  content.append(adapters);
+  if (additionalInputs) content.append(additionalInputs);
 }
 
 async function refreshVideoAdapterCatalog() {
@@ -8278,6 +8423,7 @@ function showEditableProjectPrompt(project, { prompt = "", settingsPrompt = "", 
     project.document.prompt_override = "";
     markProjectChanged();
     renderHeader();
+    renderComposer(project);
     refreshWarning();
     setStatus("The manual prompt override was removed and rebuilt from Shot Composer settings.", "ready");
   });
@@ -8296,6 +8442,7 @@ function showEditableProjectPrompt(project, { prompt = "", settingsPrompt = "", 
     markProjectChanged();
     void persistProjects();
     renderHeader();
+    renderComposer(project);
     setStatus(
       diverged
         ? "Manual prompt saved. It is now used for generation instead of the Shot Composer settings."
@@ -8357,25 +8504,13 @@ async function compilePreview() {
       showCompiledPrompt(data.compiled_prompt);
       return;
     }
-    const response = await api.fetchApi("/promptstudio-video/document/compile", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ document: project.document }),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      showEditableProjectPrompt(project, {
-        prompt: project.document.prompt_override || "",
-        settingsError: data.error || "The Shot Composer settings could not be compiled.",
-      });
+    const snapshot = JSON.stringify(project.document);
+    const data = await requestCompiledPrompt(project.document);
+    if (project !== activeProject() || snapshot !== JSON.stringify(project.document)) {
+      setStatus("The project changed. Open Prompt again to review the latest version.", "warning");
       return;
     }
-    showEditableProjectPrompt(project, {
-      prompt: data.compiled_prompt,
-      settingsPrompt: data.settings_prompt,
-      settingsError: data.settings_prompt_error,
-      advisories: data.advisories || [],
-    });
+    showEditableProjectPrompt(project, data);
   } catch (error) {
     setStatus(error.message || String(error), "error");
   }
@@ -8438,11 +8573,11 @@ function renderRunSummary() {
   }
   const extension = isStructuredExtensionProject(project);
   const workflow = selectedWorkflow(project);
-  const prompt = project.document.prompt_override ? "Manual compiled prompt override" : "Compiled from authored shots";
+  const prompt = project.document.prompt_override ? "Manual prompt override" : "From shots";
   const seed = state.panel.querySelector("#psvstudio-new-seed")?.checked !== false ? "New seed" : "Workflow seed";
   const pending = projectPendingGenerationCount(project);
   const inputs = Object.keys(project.additional_input_selections || {}).length;
-  summary.textContent = `${pending ? `${pending} generation${pending === 1 ? "" : "s"} pending` : "Ready"} · Generate ${extension ? "queues this extension using the source workflow" : "queues this video"}. ${extension ? "Source render snapshot" : workflow?.name || "Choose a workflow"} · ${seed} · ${prompt}${inputs ? ` · ${inputs} custom workflow inputs` : ""}. The synopsis guides planning; shot edits apply only when saved.`;
+  summary.textContent = `${pending ? `${pending} pending · ` : ""}${extension ? "Source render snapshot" : workflow?.name || "Choose a workflow"} · ${seed} · ${prompt}${inputs ? ` · ${inputs} custom workflow inputs` : ""}`;
 }
 
 function renderAll() {
@@ -8540,6 +8675,9 @@ function buildPanel() {
         <button id="psvstudio-mobile-inspector" class="psvstudio-button psvstudio-icon-button" type="button" title="Shots" aria-label="Shots" aria-controls="psvstudio-shots-drawer" aria-expanded="false">☷</button>
       </header>
       <div class="psvstudio-workspace">
+        <section id="psvstudio-compose" aria-label="Video composer" hidden>
+          <div class="psvstudio-board"></div>
+        </section>
         <div class="psvstudio-editor-scroll">
           <section class="psvstudio-stage" aria-label="Main video player">
             <div id="psvstudio-preview" class="psvstudio-preview"></div>
@@ -8552,10 +8690,11 @@ function buildPanel() {
         </div>
         <section class="psvstudio-timeline-card">
           <div class="psvstudio-section-heading psvstudio-timeline-heading">
-            <div><h2>Timeline</h2><small class="psvstudio-help">Author shots and guides · whole-frame editing · saved-take preview</small></div>
+            <div><h2>Shot timeline</h2><small id="psvstudio-cut-summary" class="psvstudio-help"></small></div>
             <div class="psvstudio-timeline-tools">
               <label class="psvstudio-zoom-control" title="Timeline zoom"><span>−</span><input id="psvstudio-timeline-zoom" type="range" min="36" max="160" step="4" value="80" aria-label="Timeline zoom" /><span>+</span></label>
               <button id="psvstudio-fit-timeline" class="psvstudio-button" type="button">Fit</button>
+              <button id="psvstudio-timing-toggle" class="psvstudio-button" type="button" aria-controls="psvstudio-timing-toolbar">Timing</button>
               <button id="psvstudio-add-shot" class="psvstudio-button" type="button">Add shot</button>
               <button id="psvstudio-video-director" class="psvstudio-button psvstudio-button-primary psvstudio-timeline-director-button" type="button" title="Consult the Video director about the entire video">✦ Video director</button>
             </div>
@@ -8627,6 +8766,10 @@ function buildPanel() {
     await addMediaFiles(event.target.files);
     event.target.value = "";
   });
+  panel.querySelector("#psvstudio-timing-toggle").addEventListener("click", () => {
+    state.advancedTiming = !state.advancedTiming;
+    renderTimeline();
+  });
   panel.querySelector("#psvstudio-fit-timeline").addEventListener("click", fitTimeline);
   const paintTimelineZoom = coalesceFrame(position => {
     const viewport = state.panel.querySelector('#psvstudio-shot-list');
@@ -8639,7 +8782,7 @@ function buildPanel() {
     state.timelineZoom = Number(event.target.value) || 80;
     paintTimelineZoom(position);
   });
-  panel.querySelector("#psvstudio-generate").addEventListener("click", generateProject);
+  panel.querySelector("#psvstudio-generate").addEventListener("click", event => withTrainingChoice(generateProject, event.currentTarget));
   // Commit typing before a discrete action mutates the document again.
   panel.addEventListener('click', flushPendingDocumentHistories, true);
   panel.addEventListener('change', flushPendingDocumentHistories, true);
@@ -8688,6 +8831,7 @@ function buildPanel() {
     if (!project) return;
     project.workflow_id = event.target.value;
     markProjectChanged();
+    renderInspector();
     renderHeader();
     renderPreview();
   });
@@ -8750,7 +8894,7 @@ function setupProgressEvents() {
 
 function setStandaloneVisibility(visible) {
   state.standaloneVisible = Boolean(visible);
-  if (!visible) { state.timelineTransport?.pause(); state.shotTransport?.pause(); state.panel?.querySelector('#psvstudio-preview video')?.pause(); }
+  if (!visible) { state.timelineTransport?.pause(); state.panel?.querySelector('#psvstudio-preview video')?.pause(); }
   if (state.panel?.ownerDocument === state.popup?.document) {
     if (!state.standaloneVisible) {
       closeSystemStatus();
@@ -8767,7 +8911,7 @@ const videoPopupController = createFeatureController({
     scope.own(studioPollingScope().add(postVideoStudioPresence, {interval: 4500, hiddenInterval: 4500}));
     const onPageHide = () => {
       if (state.popup !== popup) return;
-      state.timelineTransport?.dispose(); state.shotTransport?.dispose();
+      state.timelineTransport?.dispose();
       state.panel?.querySelector('#psvstudio-preview video')?.pause();
       if (state.panel?.ownerDocument !== document) movePanelPreservingFocus(state.panel, document.body, { visible: false });
       state.panel.hidden = true;

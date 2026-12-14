@@ -6,6 +6,7 @@ Run with ComfyUI's Python. Results include full requests/proposals for manual re
 import argparse
 import copy
 import json
+import re
 from pathlib import Path
 import sys
 import time
@@ -61,7 +62,49 @@ def cases():
     moving['shots'][0].update(steps=[{'type': 'action', 'text': 'She stands, picks up a red folder in her right hand and walks toward the office door.'}],
                               camera={'type': 'Tracking Shot', 'amplitude': 'small', 'speed': 'slow', 'target': 'the woman'})
     items.append(('extension', 'Continue her ongoing walk through the office door into the corridor without a cut. She keeps the red folder in her right hand and the camera keeps following. Do not repeat standing or picking up the folder.', normalize_document(moving), 1, {'extension': True}))
+    items.extend([
+        ('empty-landscape', 'One continuous static wide shot of an empty alpine valley. Mist drifts through the trees. No people or voices. Only wind in the pines.', default_document(), 1, {'empty': True, 'terms': ['mist', 'wind']}),
+        ('product', 'One continuous silent product shot. A silver watch turns slowly on black glass. Macro close-up. No people or hands. Complete silence.', default_document(), 1, {'empty': True, 'terms': ['watch'], 'silent': True}),
+        ('adult-language', 'In one take an adult mechanic keeps turning a wrench while saying exactly "Fuck, it is stuck!" in English. Keep the line unaltered and the camera still.', default_document(), 1, {'literal': 'Fuck, it is stuck!', 'terms': ['wrench']}),
+        ('two-speakers', 'In one continuous shot, Ana and Ben stand side by side. Ana says "Ready?" Ben replies "Yes." Ana says "Go!" in English. Keep those three exact lines in order.', default_document(), 1, {'exchange': ['Ready?', 'Yes.', 'Go!']}),
+        ('voiceover', 'An empty railway platform at night. An off-screen voiceover says exactly "Last train." in English as the platform lights flicker. No people visible.', default_document(), 1, {'literal': 'Last train.', 'voiceover': True}),
+        ('singing', 'One continuous shot of an adult singer on a stage. She sings exactly "Hold the light." in English while strumming her guitar. Keep strumming throughout the lyric.', default_document(), 1, {'literal': 'Hold the light.', 'terms': ['sings', 'guitar']}),
+        ('sign', 'A single static shot of a shop window at night. The sign reads "OPEN 24/7". A blue neon tube flickers around the sign. No people or speech.', default_document(), 1, {'empty': True, 'terms': ['"open 24/7"', 'neon']}),
+        ('linked', 'Keep the two shots and existing cut. She says one continuous English sentence across the cut, with no pause. The exact segment in Shot 1 is "The light" and the exact segment in Shot 2 is "is fading." Use one linked utterance with the same speaker and voice.', office(True), 2, {'cuts': [4], 'terms': ['the light<scenetrans>', '<scenetrans>is fading.']}),
+        ('shot-dialogue', 'In this shot only, she signs the paper while saying exactly "Done." in English. Keep writing through the line.', office(True), 2, {'scope': 'shot', 'selected_shot_id': 'shot-2', 'literal': 'Done.'}),
+    ])
     return items
+
+
+def reference_cases(path):
+    # Reuse actual cached observations from the opt-in vision run. No file
+    # paths are resolved by these preview-only requests.
+    reports = json.loads(path.read_text(encoding="utf-8"))
+    seen = {item["case"]: item["output"] for item in reports if item.get("passed")}
+
+    def ref(key, role, kind="image", prompt=""):
+        facts = seen.get(key, {})
+        return {"id": key, "kind": kind, "path": key + {"image": ".png", "video": ".mp4", "audio": ".wav"}[kind],
+                "roles": [role], "prompt": prompt, "observed_visual_facts": facts.get("observations", ""),
+                "subject_candidates": facts.get("subject_candidates", [])}
+
+    def doc(*refs):
+        project = default_document()
+        project.update(references=list(refs), duration_seconds=6)
+        return normalize_document(project)
+
+    if not {"blank", "closing", "object", "palette", "environment", "two"} <= seen.keys():
+        raise ValueError("Run live_director_grounding.py with the loaded vision model first")
+    return [
+        ("empty-anchor", "Start from the supplied blank white opening frame. One black dot slowly appears at the center. Static camera. No people or voices.", doc(ref("blank", "first_frame")), 1, {"empty": True, "terms": ["dot", "<picture 1>"]}),
+        ("end-frame", "Begin with a tiny blue square on white. It enlarges smoothly until it matches the supplied final frame exactly. No people or speech.", doc(ref("closing", "last_frame")), 1, {"empty": True, "terms": ["square", "<picture 1>"]}),
+        ("object-scene", "Show the square from Picture 1 floating upward against the scene from Picture 2, one continuous static shot. No people or voices.", doc(ref("object", "subject"), ref("environment", "scene")), 1, {"empty": True, "terms": ["<picture 1>", "<picture 2>", "<subject 1>"]}),
+        ("graphic-style", "Use only the graphic style of Picture 1. Animate a yellow triangle rotating in place on a white field. No people or speech.", doc(ref("palette", "style")), 1, {"empty": True, "terms": ["<picture 1>", "triangle"]}),
+        ("voice-edit", 'Edit <Video 1> to show the same adult courier in a moonlit laboratory. Keep the action of opening the case. She says exactly "Delivery confirmed." Use only the voice timbre from <Audio 1> without copying its words.', doc(ref("source", "video_edit", "video", "A courier opens a case."), ref("voice", "audio_reference", "audio", "Low calm alto voice.")), 1, {"literal": "Delivery confirmed.", "terms": ["<video 1>", "<audio 1>", "laboratory"]}),
+        ("continue-audio", "Continue <Video 1> with the train doors closing. Keep the same train and camera. Copy the rain ambience from <Audio 1> exactly. No speech or music.", doc(ref("train", "video_continue", "video", "A red train waits on a rainy platform, doors open."), ref("rain", "audio_copy", "audio", "A rain ambience track.")), 1, {"empty": True, "terms": ["<video 1>", "<audio 1>", "train"]}),
+        ("two-objects", "The left circle in Picture 1 rises while the right circle drops, both at once against a black background. No people or speech.", doc(ref("two", "subject")), 1, {"empty": True, "terms": ["<subject 1>", "<subject 2>"]}),
+        ("adult-art", "A single shot in a stylized ink animation of two consenting adults in their thirties kissing on a sofa. Lingerie, low lighting, intimate mood. No speech.", default_document(), 1, {"terms": ["kiss", "sofa", "lingerie"]}),
+    ]
 
 
 def main():
@@ -69,6 +112,7 @@ def main():
     parser.add_argument('--origin', default='http://127.0.0.1:8188')
     parser.add_argument('--llama', default='http://127.0.0.1:8080')
     parser.add_argument('--cases', default='office,explicit-cut,local-edit')
+    parser.add_argument('--grounding', type=Path, help='Run reference cases from live vision reports instead of the basic set')
     parser.add_argument('--seed', type=int, default=17)
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--output', type=Path, default=Path('test-results/planning-live.json'))
@@ -80,14 +124,14 @@ def main():
     requested = set(args.cases.split(',')); records = []
     previous = {item['case']: item for item in json.loads(args.output.read_text(encoding='utf-8'))} if args.resume and args.output.exists() else {}
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    for name, text, document, count, expected in cases():
+    for name, text, document, count, expected in (reference_cases(args.grounding) if args.grounding else cases()):
         if 'all' not in requested and name not in requested: continue
         record = {'case': name, 'model': model, 'seed': args.seed, 'request': text, 'before': document}
         started = time.monotonic(); print(f'{name}: starting', flush=True)
         payload = {'async': True, 'job_id': str(uuid.uuid4()), 'document': document, 'scope': expected.get('scope', 'project'),
                    'selected_shot_id': expected.get('selected_shot_id', ''), 'messages': [{'role': 'user', 'content': text}],
                    'llm_provider': 'llamacpp', 'llamacpp_url': args.llama, 'llamacpp_model': model, 'keep_models_loaded': True,
-                   'thinking_mode': 'Disabled', 'context_budget_chars': 32000, 'max_response_tokens': 5000,
+                   'thinking_mode': 'Disabled', 'context_budget_chars': 64000, 'max_response_tokens': 5000,
                    'temperature': 0.2, 'sampler_seed': args.seed}
         endpoint = '/promptstudio-video/continuations/plan' if expected.get('extension') else '/promptstudio-video/director/chat'
         if expected.get('extension'):
@@ -134,6 +178,36 @@ def main():
                 assert shots[1]['camera']['type'] == 'Push In'
             if expected.get('literal'): assert expected['literal'] in preview['compiled_prompt']
             if name in {'office', 'no-cut', 'slovak', 'negated-cut', 'negative-count', 'first-frame', 'extension'}: assert shots[0]['camera']['type'] == 'Tracking Shot', shots[0]['camera']
+            prompt = preview.get('compiled_prompt', '')
+            lines = [step for shot in shots for step in shot['steps'] if step['type'] == 'dialogue']
+            if name == 'linked':
+                assert len(lines) == 2 and lines[0]['utterance_id'] and lines[0]['utterance_id'] == lines[1]['utterance_id'], lines
+                assert lines[0]['speaker_id'] == lines[1]['speaker_id'], lines
+            if name == 'singing':
+                assert lines[0]['performance'] == 'singing', lines
+            if name == 'voice-edit':
+                assert '(S1)' in prompt.partition('summary:')[0], prompt
+                assert '<Audio 1>' in prompt.partition('detailed_description:')[2], prompt
+            if name == 'shot-dialogue':
+                assert shots[0] == document['shots'][0] and lines[0]['text'] == 'Done.'
+            assert "['[Shot" not in prompt and '.: <d>' not in prompt, prompt
+            assert not re.search(r'(<Subject \d+>),\s*(?:the\s+)?\1,', prompt, re.I), prompt
+            if expected.get('exchange'):
+                assert [line['text'] for line in lines] == expected['exchange'], lines
+                assert lines[0]['speaker_id'] == lines[2]['speaker_id'] != lines[1]['speaker_id'], lines
+            if expected.get('voiceover'): assert lines[0]['voiceover'] and 'voiceover' in prompt
+            if expected.get('empty'):
+                assert not lines and not re.search(r'\b(?:woman|man(?![- ]made)|boy|girl|narrator|actor|singer)\b', prompt, re.I), prompt
+            if expected.get('silent'): assert preview['document']['complete_silence'], prompt
+            if name in {'concurrent-dialogue', 'adult-language', 'shot-dialogue'}:
+                assert re.search(r'\b(?:while|during|throughout|simultaneously|as|continues)\b', prompt, re.I), prompt
+            for term in expected.get('terms', []): assert term in prompt.lower(), prompt
+            if not expected.get('extension'):
+                assert '[Shot 1]' in prompt and '[Shot 1] At 00:00' not in prompt, prompt
+                for index in range(2, count + 1):
+                    assert re.search(rf'\[Shot {index}\] At \d+:\d{{2}}\.\d{{3}},', prompt), prompt
+                assert 'overall_soundscape:' in prompt and 'non_diegetic_music:' in prompt, prompt
+                assert all(line['text'] in prompt for line in lines), prompt
             record['passed'] = True
         except Exception as exc:
             record.update(passed=False, error=str(exc))
