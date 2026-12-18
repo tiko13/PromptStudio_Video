@@ -23,7 +23,7 @@ class ForbiddenWordsTests(unittest.TestCase):
         self.path.write_text(json.dumps({"version": 1, "items": [{"name": name, "replacement": replacement, **options}]}), encoding="utf-8")
 
     def test_shared_configuration_directory(self):
-        expected = Path(__file__).resolve().parents[2] / "ComfyUI_PromptStudio" / "config" / "user"
+        expected = (Path(__file__).resolve().parents[2] / "ComfyUI_PromptStudio").resolve() / "config" / "user"
         self.assertEqual(shared_rules()._preset_storage.USER_DIR, expected)
 
     def test_image_rules_leave_video_document_override_and_director_alone(self):

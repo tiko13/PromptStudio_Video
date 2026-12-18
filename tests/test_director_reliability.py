@@ -10,6 +10,7 @@ from video.director import (
     _committed_observations, _reference_subject_candidates_by_id, _dialogue_additions, _task_types,
     _canonicalize_requested_dialogue_literals, _requested_performances,
     _replace_subject_aliases, _retention_analysis, _canonicalize_private_subject_selectors,
+    _validate_private_subject_selectors,
     _canonicalize_requested_dialogue_speakers, _director_turn_router_history,
     _ground_vision_images, _parse_vision_grounding, _validate_requested_exact_literals,
     _validate_protected_content_with_authority, build_provider_messages, director_chat, preview_changeset,
@@ -135,12 +136,48 @@ class DirectorReliabilityTests(unittest.TestCase):
         text = 'green square says "green square"'
         self.assertEqual(_replace_subject_aliases(text, bindings), '<Subject 1> says "green square"')
         with patch("video.director._reference_subject_bindings", return_value=bindings):
+            for description in ("the green square", "the solid green square"):
+                result = _canonicalize_private_subject_selectors(
+                    {"summary": f"<Subject 1>, {description}, floats."},
+                    {"resolved_mode": "ref2va"}, payload("Make it float."))
+                self.assertEqual(result["summary"], "<Subject 1> floats.")
+            shot = {"steps": [{"type": "action", "text":
+                "<Subject 1>, the solid green square with clean edges, floats past <Subject 2>."}]}
             result = _canonicalize_private_subject_selectors(
-                {"summary": "<Subject 1>, the green square, floats."}, {}, payload("Make it float."))
-        self.assertEqual(result["summary"], "<Subject 1> floats.")
+                {"operations": [{"op": "add_shot", "shot": shot}]},
+                {"resolved_mode": "ref2va"}, payload("Make it float."))
+            self.assertEqual(result["operations"][0]["shot"]["steps"][0]["text"],
+                             "<Subject 1>, with clean edges, floats past <Subject 2>.")
         retention = {"label": "<Subject 1>", "detail": "Shape kept.", "relationship": "fully_preserved",
                      "where": ["[Shot 1]", "[Shot 2]"]}
         self.assertEqual(_retention_analysis([retention])[0]["where"], "appears in [Shot 1], [Shot 2]")
+
+    def test_base_frames_keep_grounded_nouns_instead_of_inventing_subject_tokens(self):
+        text = "The tiny blue square grows."
+        data = payload("Animate the square.")
+        for roles in (["first_frame"], ["last_frame"], ["first_frame", "last_frame"]):
+            with self.subTest(roles=roles):
+                doc = normalize_document({"references": [
+                    {"id": role, "path": role + ".png", "kind": "image", "roles": [role],
+                     "subject_candidates": [{"name": "blue square", "visual_selectors": ["blue square"]}]}
+                    for role in roles]})
+                self.assertIn(doc["resolved_mode"], ("i2va", "l2va", "fl2va"))
+                proposal = {"summary": text, "operations": [{"op": "update_shot", "fields": {
+                    "steps": [{"type": "action", "text": text}]}}]}
+                actual = _canonicalize_private_subject_selectors(proposal, doc, data)
+                self.assertEqual(actual, proposal)
+                _validate_private_subject_selectors(doc, None, data, proposal=actual)
+
+    def test_keyframe_speaker_alias_keeps_the_picture_binding(self):
+        doc = normalize_document({"references": [
+            {"id": "end", "path": "end.png", "kind": "image", "roles": ["last_frame"],
+             "subject_candidates": [{"name": "woman", "visual_selectors": ["woman in red"]}]}]})
+        step = dict(line(1, "Done."), speaker="woman")
+        proposal = {"operations": [{"op": "update_shot", "fields": {"steps": [step]}}]}
+        result = _canonicalize_requested_dialogue_speakers(
+            proposal, doc, payload('The woman in red says "Done."'))
+        self.assertEqual(result["operations"][0]["fields"]["steps"][0]["speaker"],
+                         "The woman shown in <Picture 1>")
 
     def test_empty_grounding_takes_priority_over_negated_person_in_prose(self):
         doc = normalize_document({"references": [

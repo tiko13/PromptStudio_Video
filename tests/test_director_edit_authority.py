@@ -83,6 +83,36 @@ class DirectorEditAuthorityTests(unittest.TestCase):
             request["_turn_intent"]["edit_intent"]["replacement_evidence"] = quoted[1:-1]
             self.assertFalse(_complete_rewrite_requested(request))
 
+    def test_router_fragments_cannot_authorize_removing_existing_content(self):
+        for content, evidence in (
+            ("She stands up, then walks to the door.", ","),
+            ("Cut at 2.5 seconds.", "2.5"),
+            ('The sign reads "Rewrite the scene".', ' "Rewrite the scene".'),
+            ("Do not rewrite the dialogue.", "rewrite the dialogue"),
+            ("Keep those three exact lines in order.", "Keep those three exact lines in order."),
+            ("Zachovaj všetky repliky.", "Zachovaj všetky repliky."),
+        ):
+            with self.subTest(evidence=evidence):
+                request = edit_request(content, replacement=True)
+                intent = request["_turn_intent"]["edit_intent"]
+                intent["replacement_evidence"] = evidence
+                intent["protected_changes"] = dict.fromkeys(
+                    ("dialogue", "lyrics", "speaker_ids", "visible_text"), evidence
+                )
+                validated = _validated_edit_intent(request)
+                self.assertEqual(validated["replacement"], "patch")
+                self.assertFalse(any(validated["protected_changes"].values()))
+                steps = copy.deepcopy(self.document["shots"][0]["steps"])
+                steps[1]["text"] = "Unrequested replacement."
+                with self.assertRaisesRegex(ValueError, "protected dialogue"):
+                    preview_changeset(self.document, self.proposal({"steps": steps}), request_data=request)
+
+    def test_unquoted_instruction_can_target_quoted_text(self):
+        for content in ('Replace "Stay here." with "Go."', '将“Stay here.”改为“走吧。”'):
+            with self.subTest(content=content):
+                request = edit_request(content, changes=("dialogue",))
+                self.assertTrue(_protected_content_change_requested(request, "dialogue"))
+
     def test_multisentence_slovak_intent_preserves_separate_content_kinds(self):
         content = "Prepíš celú scénu. Zachovaj každú repliku, text piesne, označenia hovoriacich a nápisy."
         request = edit_request(content, replacement=True)

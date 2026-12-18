@@ -191,7 +191,9 @@ def main():
             if name == 'shot-dialogue':
                 assert shots[0] == document['shots'][0] and lines[0]['text'] == 'Done.'
             assert "['[Shot" not in prompt and '.: <d>' not in prompt, prompt
-            assert not re.search(r'(<Subject \d+>),\s*(?:the\s+)?\1,', prompt, re.I), prompt
+            assert not re.search(r'(<Subject \d+>),\s*(?:\w+\s+){0,3}\1(?:,|\s+with\b)', prompt, re.I), prompt
+            if name == 'end-frame':
+                assert 'blue square' in prompt.lower() and 'the subject' not in prompt.lower(), prompt
             if expected.get('exchange'):
                 assert [line['text'] for line in lines] == expected['exchange'], lines
                 assert lines[0]['speaker_id'] == lines[2]['speaker_id'] != lines[1]['speaker_id'], lines

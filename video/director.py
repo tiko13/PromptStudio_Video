@@ -3179,7 +3179,9 @@ def _proposal_prompt_semantic_text(proposal):
 
 def _canonicalize_private_subject_selectors(proposal, document, data):
     """Replace unambiguous private visual aliases with their public Subject tokens."""
-    if _explicit_subject_attribute_request(data):
+    # Keyframes can ground a noun or speaker but have no Subject token to
+    # substitute. Sanitizing a made-up token later loses the original noun.
+    if document.get("resolved_mode") != "ref2va" or _explicit_subject_attribute_request(data):
         return proposal
     bindings = _reference_subject_bindings(document, data)
     selector_tokens = {}
@@ -3207,7 +3209,12 @@ def _canonicalize_private_subject_selectors(proposal, document, data):
                 flags=re.IGNORECASE,
             )
         # Selectors often appear as appositives beside the canonical name.
-        result = re.sub(r"(<Subject \d+>),\s*(?:the\s+)?\1,", r"\1", result, flags=re.I)
+        # Drop both commas for a bare alias. Keep the opening comma when
+        # the alias introduces a description such as "with clean edges".
+        result = re.sub(
+            r"(<Subject \d+>),\s*(?:(?:the|a|an)\s+)?(?:solid\s+)?\1(,|(?=\s+with\b))",
+            lambda match: match[1] if match[2] else match[1] + ",", result, flags=re.I,
+        )
         return re.sub(r"(<Subject \d+>)(?:\s+(?:the\s+)?\1)+", r"\1", result, flags=re.I)
 
     proposal = copy.deepcopy(proposal)
@@ -3240,7 +3247,7 @@ def _canonicalize_requested_dialogue_speakers(proposal, document, data):
     bindings = _reference_subject_bindings(document, data)
     resolved = _replace_subject_aliases(
         _latest_user_content(data),
-        bindings,
+        bindings if document.get("resolved_mode") == "ref2va" else [],
         include_visual_selectors=not _explicit_subject_attribute_request(data),
     )
     # Bind an unambiguous quoted line to its own subject. Counting distinct
@@ -3321,7 +3328,7 @@ def _canonicalize_requested_dialogue_speakers(proposal, document, data):
 
 
 def _validate_private_subject_selectors(original, result, data, proposal=None):
-    if _explicit_subject_attribute_request(data):
+    if original.get("resolved_mode") != "ref2va" or _explicit_subject_attribute_request(data):
         return
     before = _prompt_semantic_text(original)
     after = _proposal_prompt_semantic_text(proposal) if proposal else _prompt_semantic_text(result)
@@ -5359,16 +5366,31 @@ def _current_pending_plan(data):
     return pending
 
 
+_PRESERVE_OR_NEGATE = re.compile(
+    r"(?:please\s+)?(?:keep|preserve|retain|zachovaj(?:te)?|ponechaj(?:te)?|do\s+not|don['’]t|never)\b",
+    re.IGNORECASE,
+)
+_PRECEDING_NEGATION = re.compile(r"\b(?:not|never|don['’]t)\s+$", re.IGNORECASE)
+
+
 def _instruction_evidence_present(evidence, content):
-    if not evidence or evidence not in content:
+    if not evidence or not any(char.isalpha() for char in evidence) or evidence not in content:
         return False
-    # Quoted material is data in any language. Evidence may contain a quoted
-    # target, but an instruction occurring entirely inside one is not authority.
-    quoted = list(re.finditer(r'"[^"\n]*"|“[^”\n]*”|„[^“\n]*“|`[^`\n]*`|<d>.*?</d>', content, re.DOTALL))
+    # Mask literals in the whole turn so punctuation beside a quote or a
+    # fragment starting inside it cannot make the quoted words an instruction.
+    unquoted = re.sub(
+        r'"[^"\n]*"|“[^”\n]*”|„[^“\n]*“|`[^`\n]*`|<d>.*?</d>',
+        lambda match: " " * len(match[0]), content, flags=re.DOTALL,
+    )
     start = 0
     while (start := content.find(evidence, start)) >= 0:
         end = start + len(evidence)
-        if not any(match.start() <= start and end <= match.end() for match in quoted):
+        instruction = unquoted[start:end].strip()
+        # Reject known router errors without requiring an English edit verb.
+        # A preservation clause or the tail of a negation grants no permission.
+        if (any(char.isalpha() for char in instruction)
+                and not _PRESERVE_OR_NEGATE.match(instruction)
+                and not _PRECEDING_NEGATION.search(unquoted, max(0, start - 64), start)):
             return True
         start += 1
     return False
