@@ -11,7 +11,7 @@ from video.director_planning import (
 )
 
 
-def request(text='A woman sits in an office, then stands and walks forward as the camera follows her.'):
+def request(text='Track the archivist as she gets up from her office desk and walks toward the filing cabinet.'):
     return {'document': default_document(), 'scope': 'project', 'context_budget_chars': 32000,
             'messages': [{'role': 'user', 'content': text}]}
 

@@ -495,25 +495,25 @@ class DirectorTests(unittest.TestCase):
             "operations": [{
                 "op": "update_shot", "shot_id": "shot-1", "fields": {"steps": [{
                     "type": "dialogue", "speaker": "The woman", "speaker_id": "S1",
-                    "language": "English", "text": "Come here, dear.",
+                    "language": "English", "text": "Places, please.",
                 }]},
             }],
         }
         repaired = _canonicalize_requested_dialogue_literals(proposal, {
-            "messages": [{"role": "user", "content": 'The woman says "Come here dear".'}],
+            "messages": [{"role": "user", "content": 'The woman says "Places please".'}],
         })
         self.assertEqual(
             repaired["operations"][0]["fields"]["steps"][0]["text"],
-            "Come here dear",
+            "Places please",
         )
         rewritten = copy.deepcopy(proposal)
-        rewritten["operations"][0]["fields"]["steps"][0]["text"] = "Please come here."
+        rewritten["operations"][0]["fields"]["steps"][0]["text"] = "Begin the rehearsal."
         unchanged = _canonicalize_requested_dialogue_literals(rewritten, {
-            "messages": [{"role": "user", "content": 'The woman says "Come here dear".'}],
+            "messages": [{"role": "user", "content": 'The woman says "Places please".'}],
         })
         self.assertEqual(
             unchanged["operations"][0]["fields"]["steps"][0]["text"],
-            "Please come here.",
+            "Begin the rehearsal.",
         )
 
     def test_requested_visible_text_literal_is_exact(self):
@@ -683,12 +683,12 @@ class DirectorTests(unittest.TestCase):
         ]
         parsed = _parse_vision_grounding(
             '{"images":[{"index":2,"observations":"Blue tiled room.","subjects":[]},'
-            '{"index":1,"observations":"Platinum-blonde hair and pink clothing.",'
+            '{"index":1,"observations":"Copper hair and orange clothing.",'
             '"subjects":[{"name":"young woman"}]}]}',
             attachments,
         )
         self.assertEqual([item["attachment_id"] for item in parsed], ["a", "b"])
-        self.assertIn("Platinum-blonde", parsed[0]["observations"])
+        self.assertIn("Copper", parsed[0]["observations"])
         self.assertIn("Blue tiled room", parsed[1]["observations"])
         self.assertEqual(parsed[0]["subject_candidates"][0]["name"], "young woman")
 
@@ -712,16 +712,16 @@ class DirectorTests(unittest.TestCase):
 
     def test_scene_grounding_filters_person_identity_and_wardrobe(self):
         parsed = _parse_vision_grounding(
-            '{"images":[{"index":1,"observations":"A brunette woman in a white shirt sits in a burgundy chair. '
-            'The deep red velvet chair has rolled arms and dark wooden legs. The background is a pale grey wall."}]}',
+            '{"images":[{"index":1,"observations":"A brunette woman in a striped sweater sits in a turquoise chair. '
+            'The turquoise velvet chair has rolled arms and dark wooden legs. The background is a pale blue wall."}]}',
             [{"id": "scene", "name": "Chair", "usage": "scene"}],
         )
 
         observations = parsed[0]["observations"]
         self.assertNotIn("brunette woman", observations)
-        self.assertNotIn("white shirt", observations)
-        self.assertIn("deep red velvet chair", observations)
-        self.assertIn("pale grey wall", observations)
+        self.assertNotIn("striped sweater", observations)
+        self.assertIn("turquoise velvet chair", observations)
+        self.assertIn("pale blue wall", observations)
 
     def test_visual_trait_placeholder_retry_demands_source_observations(self):
         retry = _proposal_retry_messages(
@@ -968,9 +968,9 @@ class DirectorTests(unittest.TestCase):
             '"shot_id":"shot-1","fields":{'
             '"action":"<Subject 2> enters from frame right and smiles.",'
             '"dialogue":[{"speaker":"<Subject 1>","speaker_id":"S1","language":"English",'
-            '"text":"Come here dear"}],'
+            '"text":"Places please"}],'
             '"steps":[{"type":"dialogue","speaker":"<Subject 1>","speaker_id":"S1",'
-            '"language":"English","text":"Come here dear"},'
+            '"language":"English","text":"Places please"},'
             '{"type":"action","text":"<Subject 2> enters from frame right and smiles."}]}}]}'
             f"\n{CHANGESET_END}"
         )
@@ -987,7 +987,7 @@ class DirectorTests(unittest.TestCase):
             '{"summary":"Stage dialogue before an entrance","operations":[{"op":"update_shot",'
             '"shot_id":"shot-1","fields":{"steps":['
             '{"type":"dialogue","speaker":"<Subject 1>","speaker_id":"S1",'
-            '"language":"English","text":"","line":"Come here dear"},'
+            '"language":"English","text":"","line":"Places please"},'
             '{"type":"action","text":"","description":"<Subject 2> enters from frame right and smiles."}]}}]}'
             f"\n{CHANGESET_END}"
         )
@@ -997,7 +997,7 @@ class DirectorTests(unittest.TestCase):
         self.assertFalse(parsed["proposal_error"])
         steps = parsed["proposal"]["operations"][0]["fields"]["steps"]
         self.assertEqual([step["text"] for step in steps], [
-            "Come here dear",
+            "Places please",
             "<Subject 2> enters from frame right and smiles.",
         ])
 
@@ -1044,7 +1044,7 @@ class DirectorTests(unittest.TestCase):
         ]
         document["references"][0]["subject_candidates"] = [{
             "name": "young woman", "location": "center",
-            "visual_selectors": ["woman in white shirt"],
+            "visual_selectors": ["woman in striped sweater"],
         }]
         response = (
             f"{CHANGESET_BEGIN}\n"
@@ -1119,11 +1119,11 @@ class DirectorTests(unittest.TestCase):
         }
         enriched = _enrich_reference_definition_placeholders(
             proposal,
-            "Her visible traits include long blonde hair, a white strapless dress, and a pearl necklace.",
+            "Her visible traits include short silver hair, a navy wool coat, and a brass pendant.",
         )
         text = enriched["operations"][0]["fields"]["subject_definitions"][0]["text"]
-        self.assertIn("long blonde hair", text)
-        self.assertIn("pearl necklace", text)
+        self.assertIn("short silver hair", text)
+        self.assertIn("brass pendant", text)
 
     def test_reference_only_requests_cannot_replace_existing_actions(self):
         original = normalize_document(director_document())
@@ -1161,7 +1161,7 @@ class DirectorTests(unittest.TestCase):
             "attachments": [{"path": "woman.png", "usage": "subject"}],
             "messages": [{
                 "role": "user",
-                "content": "Create a single continuous shot of the girl from the reference picture dancing joyfully in the rain.",
+                "content": "Film the dancer from the reference picture rehearsing under paper lanterns in one uninterrupted take.",
             }],
         }
 
@@ -1263,19 +1263,19 @@ class DirectorTests(unittest.TestCase):
         })
         document["shots"][0]["subjects"] = "<Subject 1> stands in the rain."
         _validate_subject_only_reference_prose(document, {
-            "messages": [{"role": "user", "content": "Make the girl dance in rain."}]
+            "messages": [{"role": "user", "content": "Have the performer spin in the drizzle."}]
         })
         document["shots"][0]["subjects"] = "The dark-haired girl from <Picture 1>."
         with self.assertRaisesRegex(ValueError, "subject-only reference"):
             _validate_subject_only_reference_prose(document, {
-                "messages": [{"role": "user", "content": "Make the girl dance in rain."}]
+                "messages": [{"role": "user", "content": "Have the performer spin in the drizzle."}]
             })
 
     def test_explicit_dialogue_then_action_rejects_leading_action(self):
         document = normalize_document(director_document())
         request = {"messages": [{
             "role": "user",
-            "content": 'The girl says "Come here". Then another girl enters.',
+            "content": 'The woman says "Places". Then a second performer enters.',
         }]}
         with self.assertRaisesRegex(ValueError, "dialogue before"):
             _validate_requested_step_order(document, request)
@@ -1323,13 +1323,13 @@ class DirectorTests(unittest.TestCase):
                     "task_types": ["reference generation"],
                     "subject_definitions": [{
                         "label": "Subject 1",
-                        "text": "is the blonde woman in <Picture 1>, wearing a white dress.",
+                        "text": "is the curly-haired woman in <Picture 1>, wearing a navy coat.",
                     }],
                     "summary": "The video follows <Subject 1> dancing in the rain.",
                     "retention_analysis": [{
                         "label": "<Subject 1>", "where": "",
                         "relationship": "fully_preserved",
-                        "detail": "Her blonde hair and white dress remain consistent.",
+                        "detail": "Her silver hair and navy coat remain consistent.",
                     }],
                 }},
                 {"op": "update_shot", "shot_id": "shot-1", "fields": {
@@ -1401,7 +1401,7 @@ class DirectorTests(unittest.TestCase):
             "Create a single continuous rain-dance shot.\n"
             f"{CHANGESET_BEGIN}\n"
             '{"summary":"Create the rain dance","operations":['
-            '{"op":"update_project","fields":{"main_description":"A girl dances joyfully in the rain."}},'
+            '{"op":"update_project","fields":{"main_description":"A girl performs a turn in the drizzle."}},'
             '{"op":"update_shot","shot_id":"shot-1","fields":{'
             '"composition":"A full-body continuous shot.","subjects":"The girl stands in rainfall.",'
             '"environment":"A rain-soaked open space.","lighting":"Soft overcast daylight.",'
@@ -1419,7 +1419,7 @@ class DirectorTests(unittest.TestCase):
             "attachment_id": "attachment-1",
             "source_name": "Woman",
             "usage": "subject",
-            "observations": "A girl with long blonde hair wears a bright yellow raincoat and black boots.",
+            "observations": "A girl with short silver hair wears a bright yellow raincoat and brown boots.",
             "subject_candidates": [{"name": "young woman", "location": ""}],
         }]
         with patch("video.director.load_vision_images", return_value=(attachments, [{}])), patch(
@@ -1431,7 +1431,7 @@ class DirectorTests(unittest.TestCase):
                 "thinking_mode": "High",
                 "messages": [{
                     "role": "user",
-                    "content": "Create a single continuous shot of the girl dancing in the rain.",
+                    "content": "Show the performer rehearsing outdoors in a drizzle, in one uninterrupted take.",
                 }],
                 "attachments": [{"path": "woman.png", "usage": "subject"}],
             })
@@ -1446,7 +1446,7 @@ class DirectorTests(unittest.TestCase):
         self.assertEqual(preview["document"]["subject_definitions"][0]["label"], "Subject 1")
         definition = preview["document"]["subject_definitions"][0]["text"]
         self.assertEqual(definition, "is only the young woman in <Picture 1>.")
-        self.assertNotIn("blonde", definition)
+        self.assertNotIn("silver", definition)
         self.assertNotIn("raincoat", definition)
         self.assertIn("<Subject 1>", preview["document"]["shots"][0]["subjects"])
 
@@ -2184,23 +2184,23 @@ class DirectorTests(unittest.TestCase):
         messages, _usage = build_provider_messages({
             "scope": "project",
             "document": document,
-            "messages": [{"role": "user", "content": "Make her dance in the rain."}],
+            "messages": [{"role": "user", "content": "Stage her rehearsal beneath paper lanterns."}],
             "attachments": [{
                 "id": "attachment-1", "path": "subject.webp", "name": "Subject",
                 "usage": "subject", "reference_id": "reference-1",
             }],
             "_vision_observations": [{
                 "observations": (
-                    "A full-body portrait of a platinum-blonde woman wearing a pink crop top and pink bottoms, "
-                    "with black boots, against a plain light wall."
+                    "A full-body portrait of a copper-haired woman wearing an orange jacket and canvas trousers, "
+                    "with brown boots, against a plain light wall."
                 ),
                 "subject_candidates": [{
                     "name": "young woman", "location": "",
-                    "visual_selectors": ["platinum-blonde woman", "pink crop top"],
+                    "visual_selectors": ["copper-haired woman", "orange jacket"],
                     "grounded_attributes": {
-                        "hair": "straight platinum-blonde hair",
-                        "clothing": "pink crop top and pink bottoms",
-                        "footwear": "black boots",
+                        "hair": "curly copper hair",
+                        "clothing": "orange jacket and canvas trousers",
+                        "footwear": "brown boots",
                     },
                 }],
             }],
@@ -2234,11 +2234,11 @@ class DirectorTests(unittest.TestCase):
             "mime_type": "image/png", "name": "Subject", "usage": "subject",
         }]
         grounding = (
-            '{"images":[{"index":1,"observations":"Platinum-blonde straight hair, pink crop top and '
-            'pink bottoms, black boots, full-body pose against a plain light wall.","subjects":[{'
-            '"name":"young woman","visual_selectors":["platinum-blonde woman","pink crop top"],'
-            '"grounded_attributes":{"hair":"platinum-blonde straight hair",'
-            '"clothing":"pink crop top and pink bottoms","footwear":"black boots"}}]}]}'
+            '{"images":[{"index":1,"observations":"Curly copper hair, orange jacket and '
+            'canvas trousers, brown boots, full-body pose against a plain light wall.","subjects":[{'
+            '"name":"young woman","visual_selectors":["copper-haired woman","orange jacket"],'
+            '"grounded_attributes":{"hair":"curly copper hair",'
+            '"clothing":"orange jacket and canvas trousers","footwear":"brown boots"}}]}]}'
         )
         progress = []
         with patch("video.director.load_vision_images", return_value=(attachments, images)), patch(
@@ -2248,7 +2248,7 @@ class DirectorTests(unittest.TestCase):
                 "scope": "project",
                 "document": document,
                 "thinking_mode": "High",
-                "messages": [{"role": "user", "content": "Review her dancing in the rain."}],
+                "messages": [{"role": "user", "content": "Review the rehearsal beneath the lanterns."}],
                 "attachments": [{"path": "subject.webp", "usage": "subject"}],
             }, progress.append)
 
@@ -2338,12 +2338,12 @@ class DirectorTests(unittest.TestCase):
             f"{CHANGESET_BEGIN}\n"
             '{"summary":"Use the identity reference","operations":['
             '{"op":"update_project","fields":{"task_types":["reference generation"],'
-            '"subject_definitions":[{"label":"Subject 1","text":"is the blonde woman in <Picture 1>, with long hair and a white dress."}],'
+            '"subject_definitions":[{"label":"Subject 1","text":"is the curly-haired woman in <Picture 1>, with short hair and a navy coat."}],'
             '"summary":"The target video follows <Subject 1> as she unfolds the letter.",'
             '"retention_analysis":[{"label":"<Subject 1>","where":"appears in [Shot 2]",'
-            '"relationship":"fully_preserved","detail":"Her identity, hair, and white dress are retained."}]}},'
+            '"relationship":"fully_preserved","detail":"Her identity, hair, and navy coat are retained."}]}},'
             '{"op":"update_shot","shot_id":"shot-2","fields":{'
-            '"subjects":"<Subject 1>, the blonde woman from <Picture 1>, stands beside the window.",'
+            '"subjects":"<Subject 1>, the curly-haired woman from <Picture 1>, stands beside the window.",'
             '"steps":[{"type":"action","text":"<Subject 1> looks toward the window while holding the letter."}]}}]}'
             f"\n{CHANGESET_END}"
         )
@@ -2351,7 +2351,7 @@ class DirectorTests(unittest.TestCase):
         self.assertFalse(parsed["proposal_error"])
         result = preview_changeset(document, parsed["proposal"])
         self.assertEqual(result["document"]["subject_definitions"][0]["label"], "Subject 1")
-        self.assertIn("<Subject 1> is the blonde woman in <Picture 1>", result["compiled_prompt"])
+        self.assertIn("<Subject 1> is the curly-haired woman in <Picture 1>", result["compiled_prompt"])
         self.assertIn("[Shot 2] At 00:04.000", result["compiled_prompt"])
 
     def test_grand_director_handles_multiple_references_across_multiple_shots(self):
@@ -2367,7 +2367,7 @@ class DirectorTests(unittest.TestCase):
             "clearly legible around her, preserving stable screen direction and spatial continuity."
         )
         long_subjects = (
-            "<Subject 1>, the blonde woman from <Picture 1>, retains her long hair, fitted white dress, necklace, facial "
+            "<Subject 1>, the curly-haired woman from <Picture 1>, retains her short hair, fitted navy coat, pendant, facial "
             "appearance, and body proportions while maintaining a precise position relative to the chair and desk in "
             "every moment of the shot."
         )
@@ -2397,12 +2397,12 @@ class DirectorTests(unittest.TestCase):
                     "non_diegetic_music": "N/A",
                     "task_types": ["reference generation"],
                     "subject_definitions": [
-                        {"label": "Subject 1", "text": "is the blonde woman in <Picture 1>, with long hair, a fitted white dress, and a light necklace."},
+                        {"label": "Subject 1", "text": "is the curly-haired woman in <Picture 1>, with short hair, a fitted navy coat, and a light pendant."},
                         {"label": "Subject 2", "text": "is the contemporary office environment in <Picture 2>, including its desk, chair, walls, windows, and neutral palette."},
                     ],
                     "summary": "The target video follows <Subject 1> as she rises and reveals a note inside <Subject 2> across two continuous shots.",
                     "retention_analysis": [
-                        {"label": "<Subject 1>", "where": "appears in [Shot 1] and [Shot 2]", "relationship": "fully_preserved", "detail": "Her identity, hair, white dress, necklace, and proportions remain consistent."},
+                        {"label": "<Subject 1>", "where": "appears in [Shot 1] and [Shot 2]", "relationship": "fully_preserved", "detail": "Her identity, hair, navy coat, pendant, and proportions remain consistent."},
                         {"label": "<Subject 2>", "where": "appears in [Shot 1] and [Shot 2]", "relationship": "fully_preserved", "detail": "The office layout, furnishings, palette, and lighting direction remain consistent."},
                     ],
                 },
@@ -2437,7 +2437,7 @@ class DirectorTests(unittest.TestCase):
         preview = preview_changeset(document, result["proposal"])
         prompt = preview["compiled_prompt"]
         self.assertIn("<Subject 1> is the woman in <Picture 1>", prompt)
-        self.assertNotIn("<Subject 1> is the blonde woman", prompt)
+        self.assertNotIn("<Subject 1> is the curly-haired woman", prompt)
         self.assertIn("<Subject 2> is the contemporary office environment in <Picture 2>", prompt)
         self.assertGreaterEqual(prompt.count("<Subject 1>"), 5)
         self.assertGreaterEqual(prompt.count("<Subject 2>"), 5)
@@ -2456,10 +2456,10 @@ class DirectorTests(unittest.TestCase):
             f"{CHANGESET_BEGIN}\n"
             '{"summary":"Ground the subject reference","operations":['
             '{"op":"update_project","fields":{"task_types":["reference generation"],'
-            '"subject_definitions":[{"label":"Subject 1","text":"is the blonde woman with long hair, a white dress, and a pearl necklace."}],'
+            '"subject_definitions":[{"label":"Subject 1","text":"is the curly-haired woman with short hair, a navy coat, and a brass pendant."}],'
             '"summary":"The target video follows <Subject 1> through both shots.",'
             '"retention_analysis":[{"label":"<Subject 1>","where":"appears in [Shot 1] and [Shot 2]",'
-            '"relationship":"fully_preserved","detail":"Her hair, dress, necklace, and identity remain consistent."}]}},'
+            '"relationship":"fully_preserved","detail":"Her hair, coat, pendant, and identity remain consistent."}]}},'
             '{"op":"update_shot","shot_id":"shot-1","fields":{"subjects":"<Subject 1> sits with the letter."}},'
             '{"op":"update_shot","shot_id":"shot-2","fields":{"subjects":"<Subject 1> stands beside the window."}}]}'
             f"\n{CHANGESET_END}"
@@ -2484,7 +2484,7 @@ class DirectorTests(unittest.TestCase):
         }]
         document = normalize_document(value)
         proposal = {
-            "summary": "Create a joyful rain dance",
+            "summary": "Stage a rehearsal under lanterns",
             "base_document_hash": document_fingerprint(document),
             "scope": {"type": "project"},
             "operations": [{
@@ -2493,9 +2493,9 @@ class DirectorTests(unittest.TestCase):
                     "task_types": ["reference generation"],
                     "subject_definitions": [{
                         "label": "Subject 1",
-                        "text": "is the woman in <Picture 1>, with blonde hair and a pink outfit.",
+                        "text": "is the woman in <Picture 1>, with silver hair and an orange outfit.",
                     }],
-                    "summary": "The target video follows <Picture 1> dancing joyfully in the rain.",
+                    "summary": "The target video follows <Picture 1> rehearsing under paper lanterns.",
                     "retention_analysis": [{
                         "label": "<Picture 1>",
                         "where": "appears in [Shot 1] and [Shot 2]",
@@ -2506,7 +2506,7 @@ class DirectorTests(unittest.TestCase):
             }, {
                 "op": "update_shot",
                 "shot_id": "shot-1",
-                "fields": {"subjects": "<Subject 1> dances joyfully in the rain."},
+                "fields": {"subjects": "<Subject 1> performs a turn in the drizzle."},
             }],
         }
 
@@ -2534,14 +2534,14 @@ class DirectorTests(unittest.TestCase):
                     "task_types": ["ref2va"],
                     "subject_definitions": [{
                         "label": "Picture 1",
-                        "text": "A blonde woman with a pink dress and black boots.",
+                        "text": "A curly-haired woman with an orange jacket and brown boots.",
                     }],
-                    "summary": "A blonde woman dances.",
+                    "summary": "A curly-haired woman dances.",
                     "retention_analysis": [{
                         "label": "<Picture 1>",
                         "where": "shot-1, shot-2",
                         "relationship": "fully_preserved",
-                        "detail": "Her blonde hair, pink dress, and black boots remain consistent.",
+                        "detail": "Her silver hair, orange jacket, and brown boots remain consistent.",
                     }],
                 },
             }],
@@ -2570,10 +2570,10 @@ class DirectorTests(unittest.TestCase):
             f"{CHANGESET_BEGIN}\n"
             '{"summary":"Create the rain dance","operations":[{"op":"update_project","fields":{'
             '"task_types":["reference generation"],'
-            '"subject_definitions":[{"label":"Picture 1","text":"is the blonde woman in a pink outfit."}],'
-            '"summary":"A blonde woman dances joyfully in the rain.",'
+            '"subject_definitions":[{"label":"Picture 1","text":"is the curly-haired woman in an orange outfit."}],'
+            '"summary":"A curly-haired woman performs a turn in the drizzle.",'
             '"retention_analysis":[{"label":"<Picture 1>","where":"appears in [Shot 1]",'
-            '"relationship":"fully_preserved","detail":"Her blonde hair and pink outfit are retained."}]}}]}'
+            '"relationship":"fully_preserved","detail":"Her silver hair and orange outfit are retained."}]}}]}'
             f"\n{CHANGESET_END}"
         )
 
@@ -3081,21 +3081,21 @@ class DirectorTests(unittest.TestCase):
             },
         )
 
-    def test_i2va_allows_concrete_requested_bedroom_shot(self):
+    def test_i2va_allows_concrete_requested_theater_shot(self):
         original = self.i2va_document()
         result = copy.deepcopy(original)
-        result["shots"][1]["id"] = "shot-new-bedroom"
-        result["shots"][1]["environment"] = "Her bedroom with a bed and nightstand."
-        result["shots"][1]["lighting"] = "Warm bedside-lamp light."
+        result["shots"][1]["id"] = "shot-new-theater"
+        result["shots"][1]["environment"] = "A theater with a stage and curtains."
+        result["shots"][1]["lighting"] = "Warm stage lighting."
 
         for instruction in (
-            "Add a second shot in her bedroom, where she sits on the bed.",
-            "Next shot: she is in the bedroom and walks toward the nightstand.",
-            "The girl in picture 1 will smile and start walking towards the camera. "
-            "When she reaches the camera, the shot will cut to a new shot - the girl "
-            "will be standing in a luxury bedroom, and the camera will pan around her.",
-            "Keep the same woman but change only her wardrobe to a black tuxedo. "
-            "After the cut she adjusts one cuff in a luxury hotel lobby.",
+            "Add a second shot in the theater where she bows.",
+            "Next shot: she crosses the stage toward the curtain.",
+            "The acrobat in Picture 1 waves and approaches the camera. "
+            "Cut to a theater where the same performer takes a bow "
+            "as the camera moves in an arc around her.",
+            "Keep the same performer but switch her outfit to a navy uniform. "
+            "After the cut she adjusts a cuff in a theater lobby.",
             "She walks into an abandoned industrial warehouse in the final shot.",
         ):
             _validate_i2va_anchor_preservation(
@@ -3648,26 +3648,26 @@ class DirectorTests(unittest.TestCase):
             {
                 "id": "reference-1", "kind": "image", "path": "first.png",
                 "name": "First frame", "roles": ["first_frame"],
-                "observed_visual_facts": "A blonde woman in a grey top and white skirt stands outdoors.",
+                "observed_visual_facts": "A curly-haired woman in a striped jacket and navy trousers stands outdoors.",
                 "subject_candidates": [{
                     "name": "young woman", "location": "center",
-                    "visual_selectors": ["blonde hair", "grey top"],
+                    "visual_selectors": ["silver hair", "striped jacket"],
                     "grounded_attributes": {
-                        "hair": "long blonde hair",
-                        "clothing": "grey patterned top and white skirt",
+                        "hair": "short silver hair",
+                        "clothing": "striped canvas jacket and navy trousers",
                     },
                 }],
             },
             {
                 "id": "reference-2", "kind": "image", "path": "second.png",
                 "name": "Second woman", "roles": ["subject"],
-                "observed_visual_facts": "A brunette woman wears a red dress.",
+                "observed_visual_facts": "A brunette woman wears a green uniform.",
                 "subject_candidates": [{
                     "name": "young woman", "location": "center",
-                    "visual_selectors": ["brunette woman", "red dress"],
+                    "visual_selectors": ["brunette woman", "green uniform"],
                     "grounded_attributes": {
-                        "hair": "long brown hair",
-                        "clothing": "red dress",
+                        "hair": "short black hair",
+                        "clothing": "green uniform",
                     },
                 }],
             },
@@ -3678,10 +3678,10 @@ class DirectorTests(unittest.TestCase):
             '{"summary":"Stage the greeting and entrance","operations":[{"op":"update_shot",'
             '"shot_id":"shot-1","fields":{"steps":['
             '{"type":"dialogue","speaker":"<Subject 1>","speaker_id":"S1",'
-            '"language":"English","text":"Hello there"},'
+            '"language":"English","text":"Ready for rehearsal"},'
             '{"type":"action","text":"<Subject 2> walks into the frame from the left and smiles."},'
             '{"type":"dialogue","speaker":"<Subject 1>","speaker_id":"S1",'
-            '"language":"English","text":"General kenobi"}]}}]}'
+            '"language":"English","text":"Cue the music"}]}}]}'
             f"\n{CHANGESET_END}"
         )
         with patch("video.director.generate_chat", return_value=response) as generate:
@@ -3692,8 +3692,8 @@ class DirectorTests(unittest.TestCase):
                 "messages": [{
                     "role": "user",
                     "content": (
-                        'The girl in Picture 1 will say "Hello there", then the girl from Picture 2 '
-                        'will walk into the frame from the left, smile and say "General kenobi".'
+                        'The woman in Picture 1 will say "Ready for rehearsal", then the woman from Picture 2 '
+                        'will walk into the frame from the left, smile and say "Cue the music".'
                     ),
                 }],
             })
@@ -3706,7 +3706,7 @@ class DirectorTests(unittest.TestCase):
             result["proposal"],
         )
         resolved_instruction = generate.call_args.args[1][-1]["content"]
-        self.assertIn('<Subject 1> will say "Hello there"', resolved_instruction)
+        self.assertIn('<Subject 1> will say "Ready for rehearsal"', resolved_instruction)
         self.assertIn("<Subject 2> will walk", resolved_instruction)
         self.assertIn("FIRST-FRAME LOCK", generate.call_args.args[1][0]["content"])
         context = provider_context(generate.call_args.args[1])
@@ -3740,11 +3740,11 @@ class DirectorTests(unittest.TestCase):
         )
         self.assertIn("<Subject 1> (S1) says", compiled)
         self.assertIn("<Subject 2> walks into the frame from the left", compiled)
-        self.assertIn("<Subject 2> (S2) says: <d>[English] General kenobi</d>", compiled)
+        self.assertIn("<Subject 2> (S2) says: <d>[English] Cue the music</d>", compiled)
         self.assertNotIn("Grounded reference appearance", compiled)
-        self.assertNotIn("red dress", detailed)
-        self.assertNotIn("long brown hair", detailed)
-        self.assertNotIn("grey patterned top", detailed)
+        self.assertNotIn("green uniform", detailed)
+        self.assertNotIn("short black hair", detailed)
+        self.assertNotIn("striped canvas jacket", detailed)
 
     def test_private_visual_identifier_leak_is_repaired_without_retry(self):
         value = director_document()
@@ -3794,9 +3794,9 @@ class DirectorTests(unittest.TestCase):
             "name": "Person", "roles": ["subject"],
             "subject_candidates": [{
                 "name": "person", "location": "",
-                "visual_selectors": ["blonde hair"],
+                "visual_selectors": ["silver hair"],
                 "grounded_attributes": {
-                    "hair": "long blonde hair",
+                    "hair": "short silver hair",
                     "clothing": "red jacket",
                 },
             }],
@@ -3806,23 +3806,23 @@ class DirectorTests(unittest.TestCase):
             f"{CHANGESET_BEGIN}\n"
             '{"summary":"Preserve the requested hair","operations":[{"op":"update_shot",'
             '"shot_id":"shot-1","fields":{"steps":['
-            '{"type":"action","text":"<Subject 1> keeps her blonde hair as she sits."}]}}]}'
+            '{"type":"action","text":"<Subject 1> keeps her silver hair as she sits."}]}}]}'
             f"\n{CHANGESET_END}"
         )
         with patch("video.director.generate_chat", return_value=response) as generate:
             result = director_chat({
                 "scope": "project",
                 "document": document,
-                "messages": [{"role": "user", "content": "Keep her blonde hair as she sits."}],
+                "messages": [{"role": "user", "content": "Keep her silver hair as she sits."}],
             })
 
         context = provider_context(generate.call_args.args[1])
         self.assertEqual(context["explicit_subject_attributes"], [{
             "token": "<Subject 1>",
-            "attributes": {"hair": "long blonde hair"},
+            "attributes": {"hair": "short silver hair"},
         }])
         preview = preview_changeset(document, result["proposal"])
-        self.assertIn("<Subject 1> keeps her blonde hair", preview["compiled_prompt"])
+        self.assertIn("<Subject 1> keeps her silver hair", preview["compiled_prompt"])
 
     def test_complete_project_gets_second_correction_for_an_incomplete_first_correction(self):
         document = normalize_document(director_document())

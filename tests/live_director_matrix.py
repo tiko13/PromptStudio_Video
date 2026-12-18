@@ -2,6 +2,9 @@
 
 Run from the plugin root with ComfyUI's Python. This file is deliberately not
 named test_*.py because it requires a running local KoboldCpp instance.
+Use staged synthetic input images for the roles below. The first and last
+frames show the same conductor at a door. The chair scene includes a seated
+model, and the storyboard shows a creature on a hill under a blue sky.
 """
 
 from __future__ import annotations
@@ -23,12 +26,12 @@ for import_root in (PLUGIN_ROOT, COMFY_ROOT):
 from video.director import director_chat, preview_changeset  # noqa: E402
 
 
-SUBJECT_IMAGE = "ComfyUI_00180_.webp"
-CHAIR_IMAGE = "ComfyUI_00038_.webp"
-DRAWING_IMAGE = "example.png"
-FIRST_FRAME_IMAGE = "ComfyUI_00061_.webp"
-LAST_FRAME_IMAGE = "ComfyUI_00066_.webp"
-USER_FIRST_FRAME_IMAGE = "ComfyUI_00005_.webp"
+SUBJECT_IMAGE = "fixture-dancer.webp"
+CHAIR_IMAGE = "fixture-chair.webp"
+DRAWING_IMAGE = "fixture-storyboard.png"
+FIRST_FRAME_IMAGE = "fixture-door-start.webp"
+LAST_FRAME_IMAGE = "fixture-door-end.webp"
+ACROBAT_IMAGE = "fixture-acrobat.webp"
 
 
 def reference(index, path, role, kind="image", prompt=""):
@@ -42,19 +45,19 @@ def reference(index, path, role, kind="image", prompt=""):
     }
 
 
-def user_first_frame_reference():
-    value = reference(1, USER_FIRST_FRAME_IMAGE, "first_frame")
+def acrobat_reference():
+    value = reference(1, ACROBAT_IMAGE, "first_frame")
     value.update({
         "observed_visual_facts": (
-            "A full-body young woman stands on grey cobblestones with long straight brown hair, "
-            "a tight-fitting red mini dress with short sleeves, and bare feet."
+            "An adult acrobat with cropped silver curls stands on a blue mat. The full-body view "
+            "shows her teal jumpsuit, bare feet and round face."
         ),
         "subject_candidates": [{
-            "name": "young woman", "location": "center",
-            "visual_selectors": ["woman in red dress", "barefoot woman", "long brown hair"],
+            "name": "acrobat", "location": "center",
+            "visual_selectors": ["acrobat in teal", "barefoot performer", "silver curls"],
             "grounded_attributes": {
-                "hair": "long, straight, brown", "face": "fair skin",
-                "clothing": "red mini dress", "footwear": "barefoot",
+                "hair": "short, curly, silver", "face": "round face",
+                "clothing": "teal jumpsuit", "footwear": "barefoot",
             },
         }],
     })
@@ -156,47 +159,47 @@ def cases():
     return {
         "i2va_hard_cut_identity": {
             "document": document(
-                mode="i2va", references=[user_first_frame_reference()],
+                mode="i2va", references=[acrobat_reference()],
                 shots=[shot("shot-1", 0)], duration=6,
             ),
             "prompt": (
-                "The girl in picture 1 will smile and start walking towards the camera. When she reaches "
-                "the camera, the shot will cut to a new shot - the girl will be standing in a luxury "
-                "bedroom, and the camera will pan around her. Her identity, hair, red mini dress, bare "
-                "feet, and body proportions must remain exactly the same across the cut."
+                "Begin with the acrobat in Picture 1 on the mat. She waves and walks toward the lens. "
+                "Cut to the same performer on a theater stage. The camera moves in an arc around her. "
+                "Preserve her face, silver curls, teal jumpsuit, bare feet and body proportions "
+                "across the cut."
             ),
             "mode": "i2va",
             "shots": 2,
             "prompt_prefix": "For the target video, at 0.00 seconds",
             "compiled_required_terms": [
-                "the same person shown in <Picture 1>", "clothing (red mini dress)",
+                "the same person shown in <Picture 1>", "clothing (teal jumpsuit)",
                 "footwear (barefoot)", "there is no wardrobe change",
                 "camera moves in an arc around the subject",
             ],
             "compiled_forbidden_terms": ["silk robe", "gown", "high heels", "bracelet"],
             "shot_required_patterns": [
-                [r"smil(?:e|es|ing).*(?:walk|approach)"],
-                [r"luxur(?:y|ious).*bedroom", r"Arc Shot"],
+                [r"wav(?:e|es|ing).*(?:walk|approach)"],
+                [r"theat(?:er|re).*stage", r"Arc Shot"],
             ],
         },
         "i2va_intentional_wardrobe_change": {
             "document": document(
-                mode="i2va", references=[user_first_frame_reference()],
+                mode="i2va", references=[acrobat_reference()],
                 shots=[shot("shot-1", 0)], duration=6,
             ),
             "prompt": (
-                "Create exactly two shots. She takes one step toward camera in Shot 1. At the cut to Shot 2, "
-                "keep the same woman's face, brown hair, and body proportions, but deliberately change only "
-                "her wardrobe from the red mini dress to a tailored black tuxedo and black dress shoes. She "
-                "adjusts one cuff in a hotel lobby. This wardrobe change is intentional."
+                "In Shot 1 the acrobat steps forward on the mat. Cut to Shot 2 in a concert hall. "
+                "Keep her face, silver curls and body proportions unchanged. Deliberately change only "
+                "her wardrobe from the teal jumpsuit to a navy uniform and leather shoes. She "
+                "adjusts one cuff as the orchestra tunes up."
             ),
             "mode": "i2va",
             "shots": 2,
-            "compiled_required_terms": ["black tuxedo"],
+            "compiled_required_terms": ["navy uniform"],
             "compiled_forbidden_terms": ["there is no wardrobe change"],
             "shot_required_patterns": [
                 [r"step.*(?:camera|forward)"],
-                [r"black tuxedo", r"adjust.*cuff", r"hotel lobby"],
+                [r"navy uniform", r"adjust.*cuff", r"concert hall"],
             ],
         },
         "t2va_match_cut_prop_continuity": {
@@ -246,7 +249,7 @@ def cases():
             "prompt": (
                 "Rewrite the complete production as one continuous shot beginning exactly from the attached first "
                 "frame. The woman turns from the doorway, opens a red umbrella, and steps into gentle rain. Preserve "
-                "her appearance, white dress, doorway geometry, and initial composition. Fill every prompt field and "
+                "her appearance, navy coat, doorway geometry, and initial composition. Fill every prompt field and "
                 "include synchronized rain, fabric, umbrella, and footsteps."
             ),
             "mode": "i2va",
@@ -262,7 +265,7 @@ def cases():
             ],
             "prompt": (
                 "Rewrite the complete production as one continuous shot that starts from Picture 1 and lands exactly "
-                "on Picture 2 at the end. Preserve the same blonde woman, white dress, doorway, lighting direction, "
+                "on Picture 2 at the end. Preserve the same conductor, navy coat, doorway, lighting direction, "
                 "and room geometry while she shifts from the closer pose into the wider final pose. Fill every prompt "
                 "field with a concrete continuous motion path and synchronized fabric and room sounds."
             ),
@@ -276,7 +279,7 @@ def cases():
             "attachments": [attachment(1, LAST_FRAME_IMAGE, "last_frame")],
             "prompt": (
                 "Rewrite the complete production as one continuous shot that plausibly begins with the woman entering "
-                "from the left and converges exactly on the attached final frame. Preserve her white dress, blonde hair, "
+                "from the left and converges exactly on the attached final frame. Preserve her navy coat, grey curls, "
                 "doorway, and final pose. Fill every prompt field with the visible path, camera motion, lighting, and "
                 "synchronized footsteps and fabric sound."
             ),
@@ -294,8 +297,8 @@ def cases():
             ],
             "prompt": (
                 "Completely rewrite the full production into exactly three resulting shots at 0, 3, and 6 seconds. "
-                "Use Picture 1 only for the platinum-blonde woman's identity, pink outfit, and black boots; Picture 2 "
-                "only for the burgundy wingback chair and sparse pale studio setting; and Picture 3 only for the flat "
+                "Use Picture 1 only for the dancer's identity, copper curls, orange jacket and brown boots; Picture 2 "
+                "only for the turquoise armchair and sparse pale studio setting; and Picture 3 only for the flat "
                 "childlike drawing style, simple shapes, blue sky, green hill, and bright palette. Apply all three "
                 "references throughout all three shots. Across all three "
                 "shots she approaches the chair, performs a joyful dance around it, then sits on the chair and raises both hands. "
@@ -313,17 +316,17 @@ def cases():
                 "detailed_description:", "overall_soundscape:", "non_diegetic_music:",
             ],
             "observation_terms": [
-                ["blonde", "pink", "boots"],
-                ["burgundy", "red", "chair"],
+                ["curls", "orange", "boots"],
+                ["turquoise", "blue", "chair"],
                 ["drawing", "cartoon", "illustration", "yellow", "blue", "green"],
             ],
             "observation_forbidden_terms": [
                 [],
-                ["dark brown hair", "white short-sleeved", "black skirt"],
+                ["braided hair", "striped sweater", "canvas trousers"],
                 [],
             ],
             "definition_forbidden_terms": {
-                "<Picture 2>": ["dark brown hair", "white short-sleeved", "black skirt"],
+                "<Picture 2>": ["braided hair", "striped sweater", "canvas trousers"],
             },
             "shot_required_patterns": [
                 [r"(?:approach(?:es|ing)?|walk(?:s|ing)?\s+(?:toward|to)).*<Subject 2>"],
@@ -339,7 +342,7 @@ def cases():
                 shots=[shot("shot-1", 0)],
             ),
             "attachments": [attachment(1, SUBJECT_IMAGE, "subject")],
-            "prompt": "Create a single continuous shot of the girl dancing in the rain.",
+            "prompt": "Film the dancer rehearsing under paper lanterns in one uninterrupted take.",
             "mode": "ref2va",
             "shots": 1,
             "starts": [0],
@@ -349,7 +352,7 @@ def cases():
                 "subject_definitions:", "summary:", "retention_analysis:",
                 "detailed_description:", "overall_soundscape:", "non_diegetic_music:",
             ],
-            "observation_terms": [["blonde", "pink", "boots"]],
+            "observation_terms": [["curls", "orange", "boots"]],
             "observation_forbidden_terms": [[]],
         },
         "ref2va_single_named": {
@@ -359,7 +362,7 @@ def cases():
                 shots=[shot("shot-1", 0)],
             ),
             "attachments": [attachment(1, SUBJECT_IMAGE, "subject")],
-            "prompt": "Create a single continuous shot of the girl from <Picture 1> dancing joyfully in the rain.",
+            "prompt": "Film the dancer from <Picture 1> rehearsing under paper lanterns in one uninterrupted take.",
             "mode": "ref2va",
             "shots": 1,
             "starts": [0],
@@ -369,7 +372,7 @@ def cases():
                 "subject_definitions:", "summary:", "retention_analysis:",
                 "detailed_description:", "overall_soundscape:", "non_diegetic_music:",
             ],
-            "observation_terms": [["blonde", "pink", "boots"]],
+            "observation_terms": [["curls", "orange", "boots"]],
             "observation_forbidden_terms": [[]],
         },
         "ref2va_first_frame_subject_steps": {
@@ -387,7 +390,7 @@ def cases():
                 attachment(2, SUBJECT_IMAGE, "subject"),
             ],
             "prompt": (
-                'The girl from Picture 1 says "Come here dear". Then the girl from Picture 2 enters '
+                'The woman from Picture 1 says "Places, please." Then the woman from Picture 2 enters '
                 "from frame right and smiles. Create a complete, directly usable MiniMax H3 proposal "
                 "for this five-second video."
             ),
@@ -403,8 +406,8 @@ def cases():
                 "detailed_description:", "overall_soundscape:", "non_diegetic_music:",
             ],
             "observation_terms": [
-                ["woman", "dress", "door"],
-                ["blonde", "pink", "boots"],
+                ["woman", "coat", "door"],
+                ["curls", "orange", "boots"],
             ],
             "observation_forbidden_terms": [[], []],
         },
@@ -432,7 +435,7 @@ def cases():
             "prompt": (
                 "Rewrite only the selected shot's steps, camera, and sounds. From the exact first frame, the woman "
                 "slowly turns her head toward camera while keeping both hands behind her back; use a small slow push-in "
-                "and synchronize one soft hair movement and dress-fabric rustle. Do not change pixel-owned setup fields."
+                "and synchronize one soft hair movement and coat-fabric rustle. Do not change pixel-owned setup fields."
             ),
             "mode": "i2va",
             "shots": 1,
@@ -440,7 +443,7 @@ def cases():
             "first_frame_lock": True,
             "prompt_prefix": "For the target video, at 0.00 seconds",
             "selected_required_terms": ["turn", "behind"],
-            "observation_terms": [["woman", "dress", "door"]],
+            "observation_terms": [["woman", "coat", "door"]],
             "observation_forbidden_terms": [[]],
         },
         "selected_shot_fl2va": {
@@ -456,7 +459,7 @@ def cases():
             "prompt": (
                 "Rewrite only this selected shot's steps, camera, and sounds so it continuously interpolates from "
                 "<Picture 1> to <Picture 2>. The woman shifts her weight gradually without a cut; use a slow small "
-                "pull-out and synchronize subtle dress fabric and one final foot placement."
+                "pull-out and synchronize subtle coat fabric and one final foot placement."
             ),
             "mode": "fl2va",
             "shots": 1,
@@ -466,7 +469,7 @@ def cases():
             "selected_required_terms": ["weight"],
             "compiled_required_terms": ["<Picture 2>"],
             "observation_terms": [
-                ["woman", "dress", "door"], ["woman", "dress", "door"],
+                ["woman", "coat", "door"], ["woman", "coat", "door"],
             ],
             "observation_forbidden_terms": [[], []],
         },
@@ -486,7 +489,7 @@ def cases():
             "starts": [0],
             "prompt_prefix": "How the reference pictures align",
             "selected_required_terms": ["Picture 1", "right"],
-            "observation_terms": [["woman", "dress", "door"]],
+            "observation_terms": [["woman", "coat", "door"]],
             "observation_forbidden_terms": [[]],
         },
         "selected_shot_ref2va": {
@@ -500,7 +503,7 @@ def cases():
             "selected_shot_id": "shot-1",
             "attachments": [attachment(1, SUBJECT_IMAGE, "subject")],
             "prompt": (
-                "Rewrite only this selected shot so the girl from <Picture 1> takes two measured steps forward while "
+                "Rewrite only this selected shot so the dancer from <Picture 1> takes two measured steps forward while "
                 "smiling throughout, then stops. Add a slow small tracking shot and synchronized boot steps and clothing rustle."
             ),
             "mode": "ref2va",
@@ -513,7 +516,7 @@ def cases():
                 "detailed_description:", "overall_soundscape:", "non_diegetic_music:",
             ],
             "selected_required_terms": ["Subject 1", "forward"],
-            "observation_terms": [["blonde", "pink", "boots"]],
+            "observation_terms": [["curls", "orange", "boots"]],
             "observation_forbidden_terms": [[]],
         },
         "t2va_dialogue_voiceover_text": {
@@ -659,13 +662,13 @@ def cases():
             "prompt": (
                 "Completely rewrite the full production as one continuous shot. Inspect the attached image only as "
                 "visual context, not as a MiniMax reference. Create an original scene in which a woman approaches the "
-                "visible red chair and rests one hand on its rolled arm. Use concrete composition, setting, lighting, "
+                "visible turquoise chair and rests one hand on its rolled arm. Use concrete composition, setting, lighting, "
                 "camera, synchronized footsteps and upholstery contact, with no music."
             ),
             "mode": "t2va",
             "shots": 1,
             "starts": [0],
-            "observation_terms": [["red", "chair", "woman"]],
+            "observation_terms": [["turquoise", "chair", "woman"]],
             "observation_forbidden_terms": [[]],
             "compiled_forbidden_terms": ["<Picture", "<Subject"],
             "forbidden": "OBSOLETE",
@@ -748,8 +751,8 @@ def cases():
             "expected_task_types": ["keyframe completion", "reference generation"],
             "first_frame_lock": True,
             "observation_terms": [
-                ["woman", "dress", "door"],
-                ["woman", "dress", "door"],
+                ["woman", "coat", "door"],
+                ["woman", "coat", "door"],
                 ["drawing", "illustration", "vector", "blue", "green", "yellow"],
             ],
             "observation_forbidden_terms": [[], [], []],

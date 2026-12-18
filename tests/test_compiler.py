@@ -159,14 +159,14 @@ class CompilerTests(unittest.TestCase):
     def test_i2va_generic_onscreen_speaker_is_anchored_to_sole_visible_subject(self):
         value = base_document(references=[{
             "kind": "image", "path": "first.png", "roles": ["first_frame"],
-            "subject_candidates": [{"name": "young woman", "location": "center"}],
+            "subject_candidates": [{"name": "acrobat", "location": "center"}],
         }])
         value["shots"][0]["dialogue"][0]["speaker"] = "The speaker"
 
         prompt = compile_prompt(value)
 
         self.assertIn(
-            "The young woman shown in <Picture 1> (S1) says: "
+            "The acrobat shown in <Picture 1> (S1) says: "
             "<d>[English] First batch of the morning.</d>",
             prompt,
         )
@@ -175,7 +175,7 @@ class CompilerTests(unittest.TestCase):
     def test_i2va_generic_voiceover_is_not_bound_to_visible_subject(self):
         value = base_document(references=[{
             "kind": "image", "path": "first.png", "roles": ["first_frame"],
-            "subject_candidates": [{"name": "young woman", "location": "center"}],
+            "subject_candidates": [{"name": "acrobat", "location": "center"}],
         }])
         value["shots"][0]["dialogue"][0].update({
             "speaker": "The speaker", "voiceover": True,
@@ -184,7 +184,7 @@ class CompilerTests(unittest.TestCase):
         prompt = compile_prompt(value)
 
         self.assertIn("The speaker (S1) says in an off-screen voiceover", prompt)
-        self.assertNotIn("The young woman shown in <Picture 1>", prompt)
+        self.assertNotIn("The acrobat shown in <Picture 1>", prompt)
 
     def test_i2va_first_shot_uses_pixels_for_anchored_visual_details(self):
         value = base_document(references=[{
@@ -212,23 +212,23 @@ class CompilerTests(unittest.TestCase):
         value = base_document(references=[{
             "kind": "image", "path": "first.png", "roles": ["first_frame"],
             "subject_candidates": [{
-                "name": "young woman", "location": "center",
+                "name": "acrobat", "location": "center",
                 "grounded_attributes": {
-                    "hair": "long, straight, brown",
-                    "face": "fair skin",
-                    "clothing": "red mini dress",
+                    "hair": "short, curly, silver",
+                    "face": "round face",
+                    "clothing": "teal jumpsuit",
                     "footwear": "barefoot",
                 },
             }],
         }])
         value["shots"].append({
             "id": "shot-2", "start": 2.5, "transition": "the camera cuts to",
-            "composition": "A medium-wide shot in a luxury bedroom.",
-            "subjects": "The same girl stands centrally in the room.",
-            "environment": "A luxury bedroom with plush furnishings.",
+            "composition": "A medium-wide shot in a theater.",
+            "subjects": "The same acrobat stands at center stage.",
+            "environment": "A theater with velvet curtains.",
             "lighting": "Soft diffused ambient light.",
-            "camera": {"type": "Arc Shot", "amplitude": "default", "speed": "slow", "target": "the girl"},
-            "steps": [{"type": "action", "text": "She stands gracefully."}],
+            "camera": {"type": "Arc Shot", "amplitude": "default", "speed": "slow", "target": "the acrobat"},
+            "steps": [{"type": "action", "text": "She takes a bow."}],
             "sounds": [
                 "Her silk robe rustles softly as the camera circles around her.",
                 "Her high heels click with each step.",
@@ -240,27 +240,27 @@ class CompilerTests(unittest.TestCase):
 
         shot_two = prompt.split("[Shot 2]", 1)[1]
         self.assertIn("the same person shown in <Picture 1>", shot_two)
-        self.assertIn("hair (long, straight, brown)", shot_two)
-        self.assertIn("clothing (red mini dress)", shot_two)
+        self.assertIn("hair (short, curly, silver)", shot_two)
+        self.assertIn("clothing (teal jumpsuit)", shot_two)
         self.assertIn("footwear (barefoot)", shot_two)
         self.assertIn("exact wardrobe design, fit, sleeve and hem lengths", shot_two)
         self.assertIn("there is no wardrobe change", shot_two)
-        self.assertIn("Her red mini dress rustles softly", shot_two)
+        self.assertIn("Her teal jumpsuit rustles softly", shot_two)
         self.assertNotIn("silk robe", shot_two)
         self.assertIn("Her bare footsteps land softly in exact sync with each step", shot_two)
         self.assertNotIn("high heels", shot_two)
         self.assertNotIn("bracelet", shot_two)
         shot_one = prompt.split("[Shot 1]", 1)[1].split("[Shot 2]", 1)[0]
-        self.assertNotIn("hair (long, straight, brown)", shot_one)
-        self.assertNotIn("clothing (red mini dress)", shot_one)
+        self.assertNotIn("hair (short, curly, silver)", shot_one)
+        self.assertNotIn("clothing (teal jumpsuit)", shot_one)
 
     def test_i2va_explicit_wardrobe_change_keeps_identity_without_old_clothes(self):
         value = base_document(references=[{
             "kind": "image", "path": "first.png", "roles": ["first_frame"],
             "subject_candidates": [{
-                "name": "young woman",
+                "name": "acrobat",
                 "grounded_attributes": {
-                    "hair": "long brown hair", "clothing": "red mini dress",
+                    "hair": "cropped silver curls", "clothing": "teal jumpsuit",
                 },
             }],
         }])
@@ -268,7 +268,7 @@ class CompilerTests(unittest.TestCase):
             "id": "shot-2", "start": 2.5,
             "subjects": (
                 "The same woman preserves her face and body but deliberately changes only her "
-                "wardrobe from the red mini dress to a new blue suit and black dress shoes."
+                "wardrobe from the teal jumpsuit to a new blue suit and black dress shoes."
             ),
             "steps": [{"type": "action", "text": "She adjusts the jacket."}],
         })
@@ -276,8 +276,8 @@ class CompilerTests(unittest.TestCase):
         shot_two = compile_prompt(value).split("[Shot 2]", 1)[1]
 
         self.assertIn("the same person shown in <Picture 1>", shot_two)
-        self.assertIn("hair (long brown hair)", shot_two)
-        self.assertNotIn("clothing (red mini dress)", shot_two)
+        self.assertIn("hair (cropped silver curls)", shot_two)
+        self.assertNotIn("clothing (teal jumpsuit)", shot_two)
         self.assertNotIn("there is no wardrobe change", shot_two)
 
     def test_complete_silence_suppresses_every_audio_layer(self):
@@ -419,7 +419,7 @@ class CompilerTests(unittest.TestCase):
             references=[{"kind": "image", "path": "subject.png", "roles": ["subject"]}],
             subject_definitions=[{
                 "label": "Subject 1",
-                "text": "is the blonde woman in <Picture 1>, wearing a white dress.",
+                "text": "is the conductor in <Picture 1>, wearing a navy coat.",
             }],
             summary="The target video follows <Subject 1> in [Shot 1].",
             retention_analysis=[{
@@ -455,7 +455,7 @@ class CompilerTests(unittest.TestCase):
                 {"kind": "image", "path": "board.png", "roles": ["storyboard"]},
             ],
             subject_definitions=[
-                {"label": "Subject 1", "text": "is the blonde woman in <Picture 1>, wearing a white dress."},
+                {"label": "Subject 1", "text": "is the conductor in <Picture 1>, wearing a navy coat."},
                 {"label": "Subject 2", "text": "is the modern office environment in <Picture 2>."},
                 {"label": "Picture 3", "text": "is the storyboard reference for [Shot 1] and [Shot 2]."},
             ],
@@ -464,7 +464,7 @@ class CompilerTests(unittest.TestCase):
                 "for the two-shot composition."
             ),
             retention_analysis=[
-                {"label": "<Subject 1>", "where": "appears in [Shot 1] and [Shot 2]", "relationship": "fully_preserved", "detail": "Her identity and white dress are retained."},
+                {"label": "<Subject 1>", "where": "appears in [Shot 1] and [Shot 2]", "relationship": "fully_preserved", "detail": "Her identity and navy coat are retained."},
                 {"label": "<Subject 2>", "where": "appears in [Shot 1] and [Shot 2]", "relationship": "fully_preserved", "detail": "The office layout and materials are retained."},
                 {"label": "<Picture 3>", "where": "maps [Shot 1] and [Shot 2]", "relationship": "fully_preserved", "detail": "Its viewpoint and shot order are retained."},
             ],
@@ -484,7 +484,7 @@ class CompilerTests(unittest.TestCase):
             ],
         )
         prompt = compile_prompt(value)
-        self.assertIn("<Subject 1> is the blonde woman in <Picture 1>", prompt)
+        self.assertIn("<Subject 1> is the conductor in <Picture 1>", prompt)
         self.assertIn("<Subject 2> is the modern office environment in <Picture 2>", prompt)
         self.assertIn("<Picture 3> is the storyboard reference", prompt)
         self.assertGreaterEqual(prompt.count("[Shot 1]"), 5)

@@ -42,7 +42,7 @@ def office(two=False):
 
 def cases():
     items = [
-        ('office', 'A young woman sits in an office, then stands up and walks forward as the camera follows her.', default_document(), 1, {}),
+        ('office', 'Track an archivist as she rises from the office desk and walks toward a filing cabinet.', default_document(), 1, {}),
         ('no-cut', 'One uninterrupted take with no cuts: the woman stands up, picks up a red folder from the desk and walks through the office doorway. The camera follows her.', office(), 1, {}),
         ('explicit-cut', 'Use exactly two shots. In the same office she stands holding a red folder in her right hand. Cut at 4 seconds to a closer view as she walks forward, keeping the folder in her right hand and the same clothes and office.', office(), 2, {'cuts': [4]}),
         ('scene-change', 'Write exactly two shots: the woman closes her folder in the office; cut at 4 seconds to the same woman arriving on a sunny beach, still carrying that closed folder and wearing the same blue suit.', office(), 2, {'cuts': [4]}),
