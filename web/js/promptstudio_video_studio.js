@@ -3898,7 +3898,7 @@ try {
 function randomizeSnapshotSeeds(snapshot) {
   for (const node of Object.values(snapshot?.output || {})) {
     for (const name of Object.keys(node?.inputs || {})) {
-      if (/^(seed|noise_seed)$/i.test(name)) node.inputs[name] = Math.floor(Math.random() * 0x100000000);
+      if (/^(seed|noise_seed)$/i.test(name) && !Array.isArray(node.inputs[name])) node.inputs[name] = Math.floor(Math.random() * 0x100000000);
     }
   }
 }
