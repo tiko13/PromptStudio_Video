@@ -200,7 +200,7 @@ class UnifiedStudioContractTests(unittest.TestCase):
         self.assertIn('/promptstudio-video/default-workflows', self.routes)
         self.assertIn('/promptstudio-video/default-setup', self.routes)
         self.assertIn("async function offerDefaultWorkflowSetup", self.source)
-        self.assertIn("Create the default Normal and Turbo workflows?", self.source)
+        self.assertIn("Create the H3 Fast, Balanced and Full quality workflows?", self.source)
         self.assertIn("install every model and LoRA they currently use", self.source)
         self.assertIn("Missing downloads are resumable.", self.source)
         self.assertIn("await offerDefaultWorkflowSetup()", self.source)

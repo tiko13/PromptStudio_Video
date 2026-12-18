@@ -8,5 +8,5 @@ Image/Video switches studios. Generate queues video beside status. A green bar t
 Provider switches wait for LLM work, stop managed Llama.cpp or unload Studio Ollama models even with Keep models loaded. External servers stay running. Cleanup failure keeps the old provider.
 Connections, models and profiles persist across switches/reloads, including unavailable choices. Reasoning, output or confirmed processing renew inactivity timeout. Cancel and token/context limits apply.
 Bundled workflows have generation settings but no example scenes/media. Define the production in Director before generating.
-Install workflows offers Fast, Balanced, Full quality and optional sparse, TaoMate and FastH3 experiments. Review download size before installing; user workflows and replays are preserved. Sampling Profile help covers policy, mode restrictions and wiring.
+With no compatible workflow, confirm Fast, Balanced and Full quality, then review the files and download size before installing. Install workflows also offers Original Normal and Turbo, sparse, TaoMate and FastH3. Existing workflows and replays are preserved.
 Global settings uses compact sections. Image output preferences are shared with Image Studio; forced image-save nodes show an override notice.

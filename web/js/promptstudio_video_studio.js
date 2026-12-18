@@ -3665,11 +3665,17 @@ function formatSetupBytes(value) {
   return `${amount.toFixed(amount >= 10 ? 1 : 2)} ${units[unit]}`;
 }
 
-async function fetchDefaultWorkflowPlan(bundle = "legacy") {
+const DEFAULT_VIDEO_BUNDLE = "modern";
+const resumableWorkflowBundles = {
+  modern: ["Fast v2", "Balanced v2", "Full quality v2"].map(name => `[PSV] MiniMax H3 ${name}.json`),
+  legacy: ["[PSV] MiniMax H3.json", "[PSV] MiniMax H3 Turbo.json"],
+};
+
+async function fetchDefaultWorkflowPlan(bundle = DEFAULT_VIDEO_BUNDLE) {
   const response = await api.fetchApi(`${DEFAULT_WORKFLOWS_ENDPOINT}?bundle=${encodeURIComponent(bundle)}`);
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || "Default Video Studio workflows could not be prepared.");
-  if (!Array.isArray(data.workflows) || !data.workflows.length) {
+  if (data.bundle !== bundle || !Array.isArray(data.workflows) || !data.workflows.length) {
     throw new Error("Default Video Studio workflow package is incomplete.");
   }
   return data;
@@ -3717,13 +3723,13 @@ async function showWorkflowInstaller() {
     { value: "taomate", label: "Experimental TaoMate (text to video)" },
     { value: "fasth3", label: "Experimental FastH3 V2" },
     { value: "legacy", label: "Original Normal and Turbo" },
-  ], "modern", load);
+  ], DEFAULT_VIDEO_BUNDLE, load);
   selector.ariaLabel = "Workflow bundle";
   dialog.append(el("h2", "", "Install Video workflows"), selector, summary, install, button("Close", () => dialog.close()));
   state.panel.ownerDocument.body.append(dialog);
   dialog.addEventListener("close", () => { revision++; dialog.remove(); }, { once: true });
   dialog.showModal();
-  await load("modern");
+  await load(DEFAULT_VIDEO_BUNDLE);
 }
 
 async function storeDefaultWorkflow(workflow) {
@@ -3749,14 +3755,14 @@ function defaultSetupWarning(plan) {
     ? `${formatSetupBytes(missing)} still needs to be downloaded.`
     : "All required files are already installed and will be reused.";
   return [
-    "Creating the Normal and Turbo workflows will also install every model and LoRA they currently use.",
+    `Creating ${plan.label} will also install every model and LoRA they currently use.`,
     "",
     models,
     "",
     `The complete asset set is ${formatSetupBytes(plan.total_bytes)}. ${download}`,
     "Existing matching files are reused. Missing downloads are resumable.",
     "",
-    "Continue and create both ready-to-use workflows?",
+    "Continue and create these workflows?",
   ].join("\n");
 }
 
@@ -3800,7 +3806,7 @@ async function pollDefaultSetup(jobId) {
 async function startDefaultWorkflowSetup(plan) {
   setStatus(`Creating ${plan.label || "selected workflows"}…`, "busy");
   for (const workflow of plan.workflows) await storeDefaultWorkflow(workflow);
-  const response = await api.fetchApi(DEFAULT_SETUP_ENDPOINT, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bundle: plan.bundle || "legacy" }) });
+  const response = await api.fetchApi(DEFAULT_SETUP_ENDPOINT, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bundle: plan.bundle }) });
   const job = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(job.error || "Default model downloads could not be started.");
   await refreshWorkflows({ announce: false });
@@ -3816,7 +3822,7 @@ async function offerDefaultWorkflowSetup() {
   if (state.workflows.length || state.defaultWorkflowSetupPrompted) return false;
   state.defaultWorkflowSetupPrompted = true;
   const view = state.panel?.ownerDocument.defaultView;
-  if (!view?.confirm("No compatible Prompt Studio Video workflow was found. Create the default Normal and Turbo workflows?")) {
+  if (!view?.confirm("No compatible Prompt Studio Video workflow was found. Create the H3 Fast, Balanced and Full quality workflows?")) {
     return false;
   }
   const plan = await fetchDefaultWorkflowPlan();
@@ -3833,17 +3839,22 @@ async function resumeDefaultSetupMonitor() {
     void pollDefaultSetup(job.id);
     return;
   }
-  const defaultPaths = new Set(["[PSV] MiniMax H3.json", "[PSV] MiniMax H3 Turbo.json"]);
-  if (![...defaultPaths].every(path => state.workflows.some(workflow => workflow.path === path))) return;
-  const plan = await fetchDefaultWorkflowPlan();
-  if (!Number(plan.missing_bytes || 0)) return;
-  const view = state.panel?.ownerDocument.defaultView;
-  if (!view?.confirm(`The default Video Studio workflows still need ${formatSetupBytes(plan.missing_bytes)} of models and LoRAs. Resume the downloads now?`)) return;
-  const startResponse = await api.fetchApi(DEFAULT_SETUP_ENDPOINT, { method: "POST" });
-  const started = await startResponse.json().catch(() => ({}));
-  if (!startResponse.ok) throw new Error(started.error || "Default model downloads could not be resumed.");
-  if (started.status === "complete") setStatus("Default Video Studio models and LoRAs are installed.", "ready");
-  else void pollDefaultSetup(started.id);
+  const saved = new Set(state.workflows.map(workflow => workflow.path));
+  for (const [bundle, paths] of Object.entries(resumableWorkflowBundles)) {
+    if (!paths.every(path => saved.has(path))) continue;
+    const plan = await fetchDefaultWorkflowPlan(bundle);
+    if (!Number(plan.missing_bytes || 0)) continue;
+    const view = state.panel?.ownerDocument.defaultView;
+    if (!view?.confirm(`${plan.label} still needs ${formatSetupBytes(plan.missing_bytes)} of models and LoRAs. Resume the downloads now?`)) return;
+    const startResponse = await api.fetchApi(DEFAULT_SETUP_ENDPOINT, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bundle }),
+    });
+    const started = await startResponse.json().catch(() => ({}));
+    if (!startResponse.ok) throw new Error(started.error || "Default model downloads could not be resumed.");
+    if (started.status === "complete") setStatus("Default Video Studio models and LoRAs are installed.", "ready");
+    else void pollDefaultSetup(started.id);
+    return;
+  }
 }
 
 async function refreshWorkflows({ announce = true } = {}) {

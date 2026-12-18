@@ -237,7 +237,7 @@ conversion with serialized subgraphs. `/promptstudio-video/capabilities`
 advertises `native_h3_soft_av_39`; this is the supported 39-frame continuation
 contract, not proof that a model or GPU render has been exercised on that host.
 
-The two default workflows are maintained as readable source JSON in
+The bundled workflows are maintained as readable source JSON in
 [`workflows/`](workflows/). `video/default_setup.py` loads those files directly
 with the standard library; there are no opaque compressed workflow strings to
 regenerate. Source serialization is deterministic, and packaging tests check the
@@ -513,15 +513,23 @@ Video Studio discovers saved ComfyUI workflows whose filenames begin with
 `[PSV]`. A compatible workflow currently needs exactly one executable
 `PSV_MiniMaxH3Director` and one native `SaveVideo` output.
 
-When Video Studio opens without any compatible workflow, it offers to recreate
-the bundled `[PSV] MiniMax H3` Normal and Turbo workflows. Before changing
-anything, a second confirmation lists every required asset and the remaining
-download size. Accepted setup reuses matching files from any configured ComfyUI
-model path and downloads the missing FL2VA/REF2VA diffusion models, Qwen text
-encoder, video/audio VAEs, and all four Turbo LoRAs. Downloads use resumable
-`.part` files; the completed model replaces its target atomically. The saved
-workflows are retargeted when an existing matching asset lives in a different
-configured subfolder.
+When Video Studio finds no compatible workflow, it offers **H3 Fast, Balanced
+and Full quality**. A second confirmation lists the required files and remaining
+download size. Use **Install workflows** in the top bar to choose any bundle.
+
+| Bundle | Diffusion models and adapters | Fresh download |
+|---|---|---:|
+| Fast, Balanced and Full quality (default) | FL2VA and REF2VA plus FL2V 4-step v1.2, FL2V 8-step and REF2V 8-step 768p adapters | 69.31 GB |
+| Original Normal and Turbo | FL2VA and REF2VA plus four resized LightX2V adapters | 64.87 GB |
+| Experimental sparse attention | FL2VA and REF2VA | 63.44 GB |
+| Experimental TaoMate | FL2VA plus the three-step text-to-video adapter | 42.65 GB |
+| Experimental FastH3 V2 | FastH3 V2 eight-step distilled INT8 | 43.63 GB |
+
+Each total includes the shared Qwen3-VL 32B NVFP4 AWQ encoder, FP16 video VAE
+and FP32 audio VAE. Setup checks configured ComfyUI model folders, reuses
+verified files and adjusts new workflows to their registered paths. Existing
+workflows are preserved. Downloads resume from `.part` files and are checked
+against the expected SHA-256 before installation.
 
 Projects and cached workflow snapshots are stored transactionally in ignored
 runtime files inside this repository. Every queued generation stores its
