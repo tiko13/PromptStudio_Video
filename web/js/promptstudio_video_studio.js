@@ -57,6 +57,7 @@ import { normalizeLlmProvider as sharedLlmProvider, normalizeProviderSettings, n
 import {
   PROMPT_STUDIO_INPUT_PROFILE_VERSION,
   applyPromptStudioInputValues,
+  generationInputs,
   extractPromptStudioInputs,
   normalizePromptStudioInputDescriptors,
   normalizePromptStudioInputSelections,
@@ -8057,7 +8058,7 @@ function videoAdditionalInputControl(project, workflow, descriptor) {
 
 function renderVideoAdditionalInputs(project) {
   const workflow = selectedWorkflow(project);
-  const descriptors = normalizePromptStudioInputDescriptors(workflow?.additionalInputs);
+  const descriptors = generationInputs(workflow);
   if (!descriptors.length) return null;
   project.additional_input_selections = normalizePromptStudioInputSelections(project.additional_input_selections);
   const section = inspectorDetails("Additional Inputs", true);
