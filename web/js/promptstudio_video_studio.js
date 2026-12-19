@@ -5619,12 +5619,21 @@ function selectGeneration(project, generation, part = "full") {
   const previous = generationView(project);
   if (generationId(previous.generation) !== generationId(generation) || previous.part !== part) state.timelinePosition = 0;
   state.generationViews.set(project.id, {id: generationId(generation), part});
+  const list = state.panel?.querySelector("#psvstudio-generation-list");
+  const cards = generationCardMaps.get(list);
+  const oldCard = cards?.get(generationId(previous.generation));
+  const newCard = cards?.get(generationId(generation));
+  if (list?.dataset.projectId !== project.id || oldCard?.parentNode !== list || newCard?.parentNode !== list) {
+    renderGenerations();
+    return;
+  }
+  if (oldCard !== newCard) oldCard.setAttribute("aria-pressed", "false");
+  newCard.setAttribute("aria-pressed", "true");
   renderPreview();
-  renderGenerations();
 }
 
-function generationTitle(project, generation) {
-  const number = project.generations.length - project.generations.indexOf(generation);
+function generationTitle(project, generation, index = project.generations.indexOf(generation)) {
+  const number = project.generations.length - index;
   return `Generation ${number}${generation.parent_generation_id || generation.kind === "extension" ? ` · Extension ${Number(generation.depth || 1)}` : ""}`;
 }
 
@@ -8250,6 +8259,8 @@ function videoProgressDetail(generation, progress) {
     : 'Extension rendered · assembling the cumulative version…';
 }
 
+const generationCardMaps = new WeakMap();
+
 function renderGenerations() {
   const list = state.panel?.querySelector("#psvstudio-generation-list");
   const project = activeProject();
@@ -8259,6 +8270,8 @@ function renderGenerations() {
   const count = state.panel.querySelector("#psvstudio-generation-count");
   if (count) count.textContent = project?.generations?.length ? String(project.generations.length) : "";
   const removeCard = card => { card.thumbnailCleanup?.(); card.remove(); };
+  const cards = new Map();
+  generationCardMaps.set(list, cards);
   if (list.dataset.projectId !== (project?.id || "")) {
     [...list.children].forEach(removeCard);
     list.dataset.projectId = project?.id || "";
@@ -8271,13 +8284,15 @@ function renderGenerations() {
   for (const child of [...list.children]) if (!child.dataset.generationId) removeCard(child);
   const existingCards = new Map([...list.children].map(card => [card.dataset.generationId, card]));
   let cursor = list.firstElementChild;
-  for (const generation of project.generations) {
+  for (const [index, generation] of project.generations.entries()) {
     const id = generationId(generation);
     const card = existingCards.get(id) || el("button", "psvstudio-generation-card");
+    cards.set(id, card);
+    const title = generationTitle(project, generation, index);
     card.type = "button";
     card.dataset.generationId = id;
     card.setAttribute("aria-pressed", String(id === generationId(selected)));
-    card.setAttribute("aria-label", generationTitle(project, generation) + " · " + generation.status);
+    card.setAttribute("aria-label", title + " · " + generation.status);
     card.onclick = () => selectGeneration(project, generation);
     card.onkeydown = event => {
       const delta = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
@@ -8300,7 +8315,7 @@ function renderGenerations() {
     }
     const body = el("span", "psvstudio-generation-body");
     const head = el("span", "psvstudio-generation-head");
-    head.append(el("strong", "", generationTitle(project, generation)), el("span", "psvstudio-status-chip", generation.status));
+    head.append(el("strong", "", title), el("span", "psvstudio-status-chip", generation.status));
     head.lastElementChild.dataset.status = generation.status;
     body.append(head, el("small", "psvstudio-help", generation.workflow_name || "Video workflow"),
       el("small", "psvstudio-help", Number(generation.total_effective_duration || generation.effective_duration || 0).toFixed(2) + "s · " + (generation.frame_count || 0) + " frames"));
@@ -8597,7 +8612,6 @@ function renderAll() {
   state.panel.dataset.drawer = state.drawer;
   renderProjectList();
   renderHeader();
-  renderPreview();
   renderTimeline();
   renderMediaLane();
   renderInspector();
