@@ -512,6 +512,12 @@ async def promptstudio_video_audio_probe(request):
         return web.json_response({"ok": False, "error": str(exc), "code": "audio_probe_failed"}, status=500)
 
 
+async def _store_payload(request):
+    # Keep Video usable with older installations of the shared store.
+    reader = getattr(shared_transactional_store(), "read_store_payload", None)
+    return await reader(request) if reader else await request.json()
+
+
 async def promptstudio_video_projects_get(request):
     try:
         data, status = await asyncio.to_thread(read_project_query, PROJECT_STORE_PATH, PROJECT_STORE_DIR, request.query)
@@ -519,7 +525,7 @@ async def promptstudio_video_projects_get(request):
             shared_transactional_store().schedule_maintenance(PROJECT_STORE_DIR, "projectFiles", "project")
         if status == 204:
             return web.Response(status=204, headers={"X-PromptStudio-Revision": str(data["revision"])})
-        return web.json_response(data, status=status)
+        return await asyncio.to_thread(web.json_response, data, status=status)
     except ValueError as exc:
         return web.json_response({"error": str(exc)}, status=400)
     except Exception as exc:
@@ -530,7 +536,7 @@ async def promptstudio_video_projects_put(request):
     try:
         if request.content_length is not None and request.content_length > MAX_PROJECT_REQUEST_BYTES:
             raise ValueError("Video project store exceeds the 100 MB limit")
-        data = await request.json()
+        data = await _store_payload(request)
         async with PROJECT_LOCK:
             saved = await asyncio.to_thread(update_project_store, PROJECT_STORE_PATH, data, PROJECT_STORE_DIR)
         if _HISTORY_STORAGE_STARTED:
@@ -589,7 +595,7 @@ async def promptstudio_video_workflows_get(_request):
     try:
         async with WORKFLOW_LOCK:
             data = await asyncio.to_thread(read_workflow_store, WORKFLOW_STORE_PATH)
-        return web.json_response(data)
+        return await asyncio.to_thread(web.json_response, data)
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=500)
 
@@ -598,7 +604,7 @@ async def promptstudio_video_workflows_put(request):
     try:
         if request.content_length is not None and request.content_length > MAX_WORKFLOW_REQUEST_BYTES:
             raise ValueError("Video workflow store exceeds the 100 MB limit")
-        data = await request.json()
+        data = await _store_payload(request)
         async with WORKFLOW_LOCK:
             saved = await asyncio.to_thread(update_workflow_store, WORKFLOW_STORE_PATH, data)
         return web.json_response({"ok": True, "revision": saved["revision"]})
