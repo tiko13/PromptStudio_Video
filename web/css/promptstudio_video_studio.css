@@ -997,6 +997,8 @@ body.psvstudio-dragging-shot, body.psvstudio-dragging-shot * { cursor: grabbing 
   .psvstudio-step-card.is-dialogue .psvstudio-step-body > :is(.psvstudio-field-row,:first-child,:has(textarea)) { grid-column: 1 / -1; }
 }
 @media (forced-colors: active) {
+  .psvstudio-app .psvstudio-button-danger:not(:disabled) { color: ButtonText; background: ButtonFace; border-color: ButtonText; }
+  .psvstudio-app .psvstudio-status[data-kind] { color: CanvasText; background: Canvas; }
   .psvstudio-board-heading small, .psvstudio-route, .psvstudio-legacy { color: CanvasText; background: Canvas; }
   .psvstudio-app .psvstudio-section-buttons button[aria-pressed=true],
   .psvstudio-app .psvstudio-shortcuts button[aria-pressed=true],
